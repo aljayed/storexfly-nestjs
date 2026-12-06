@@ -86,9 +86,8 @@ export const mailConfig = registerAs('mail', () => ({
   // whatever MAIL_FROM sends as, which is always the platform's own domain.
   domain:
     process.env.MAIL_DOMAIN ??
-    (/<?([^<>@\s]+)@([^<>\s]+?)>?$/.exec(
-      process.env.MAIL_FROM ?? '',
-    )?.[2] ?? ''),
+    /<?([^<>@\s]+)@([^<>\s]+?)>?$/.exec(process.env.MAIL_FROM ?? '')?.[2] ??
+    '',
   get enabled() {
     return Boolean(this.host && this.user && this.pass);
   },
@@ -162,25 +161,30 @@ export const throttleConfig = registerAs('throttle', () => ({
   limit: parseInt(process.env.THROTTLE_LIMIT ?? '120', 10),
 }));
 
-// S3-compatible object storage (Contabo) for user-uploaded media - product
-// photos, shop banners, review images, brand logos. Images are uploaded to a
-// private bucket and served back through the app's own /media proxy (Nginx
-// caches them), so the bucket needs no public access. When unset, StorageService
+// Cloudflare R2 object storage for user-uploaded media - product photos, shop
+// banners, review images, brand logos - plus private chat attachments.
+//
+// Two buckets: the public one is attached to a custom domain
+// (MEDIA_PUBLIC_URL, e.g. https://cdn.hoomri.com) and browsers read it
+// straight from Cloudflare's edge; the private one has no public access and is
+// read only through routes that check the caller. When unset, StorageService
 // stays in passthrough mode and images fall back to inline data URLs.
-export const storageConfig = registerAs('storage', () => ({
-  endpoint: process.env.S3_ENDPOINT ?? '',
-  region: process.env.S3_REGION ?? 'eu2',
-  bucket: process.env.S3_BUCKET ?? '',
-  accessKeyId: process.env.S3_ACCESS_KEY ?? '',
-  secretAccessKey: process.env.S3_SECRET_KEY ?? '',
-  // Public path (same-origin) the /media proxy serves objects on.
-  publicPrefix: process.env.S3_PUBLIC_PREFIX ?? '/api/media',
-  get enabled() {
-    return Boolean(
-      this.endpoint && this.bucket && this.accessKeyId && this.secretAccessKey,
-    );
-  },
-}));
+export const storageConfig = registerAs('storage', () => {
+  const accountId = process.env.R2_ACCOUNT_ID ?? '';
+  // R2_ENDPOINT overrides the account endpoint, e.g. for a local MinIO.
+  const endpoint =
+    process.env.R2_ENDPOINT ||
+    (accountId ? `https://${accountId}.r2.cloudflarestorage.com` : '');
+  const cfg = {
+    endpoint,
+    accessKeyId: process.env.R2_ACCESS_KEY_ID ?? '',
+    secretAccessKey: process.env.R2_SECRET_ACCESS_KEY ?? '',
+    publicBucket: process.env.R2_PUBLIC_BUCKET ?? '',
+    privateBucket: process.env.R2_PRIVATE_BUCKET ?? '',
+    publicUrl: (process.env.MEDIA_PUBLIC_URL ?? '').replace(/\/+$/, ''),
+  };
+  return { ...cfg, enabled: Object.values(cfg).every(Boolean) };
+});
 
 export const configurations = [
   appConfig,

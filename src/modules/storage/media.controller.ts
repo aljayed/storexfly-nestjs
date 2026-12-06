@@ -19,7 +19,12 @@ const RESIZE_WIDTHS = new Set([240, 480, 960]);
 
 /* Formats sharp can safely resize without losing something (gif animation,
    svg vectors) - everything else streams through untouched. */
-const RESIZABLE = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/avif']);
+const RESIZABLE = new Set([
+  'image/jpeg',
+  'image/png',
+  'image/webp',
+  'image/avif',
+]);
 
 /* WebP re-encoding is worth it for still photographs, which is what sellers
    upload. Deliberately excludes gif (converting would flatten the animation)
@@ -39,9 +44,16 @@ const WEBP_QUALITY = 80;
 const JPEG_FALLBACK_QUALITY = 88;
 
 /**
- * Public media proxy. Streams private-bucket objects back to the browser so the
- * bucket needs no public access; Nginx caches these responses (content-hash
- * keys make them immutable), so S3 is hit at most once per object.
+ * Media proxy over the public R2 bucket. Not the main path any more: stored
+ * URLs point at the CDN (MEDIA_PUBLIC_URL), which serves originals and the
+ * pre-rendered thumbnails straight from Cloudflare's edge. This route remains
+ * for
+ *  - old `/api/media/...` links that live outside the database (shared posts,
+ *    sent emails, search-engine caches), and
+ *  - the `?s=` square crop for link-preview crawlers (ShareController), which
+ *    has no pre-rendered copy.
+ * Nginx caches every response (content-hash keys make them immutable), so R2
+ * is hit at most once per object and variant.
  *
  * Served at `/api/media/*` (the global 'api' prefix + this controller's path).
  */

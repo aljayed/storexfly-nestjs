@@ -3,6 +3,7 @@ import { ConfigService } from '@nestjs/config';
 import { ApiExcludeController } from '@nestjs/swagger';
 import { Public } from '../../common/decorators/public.decorator';
 import { ShopsService } from '../shops/shops.service';
+import { StorageService } from '../storage/storage.service';
 import { ProductsService } from './products.service';
 
 /** Currency code → symbol for the share-preview description line. */
@@ -40,6 +41,7 @@ export class ShareController {
     private readonly products: ProductsService,
     private readonly shops: ShopsService,
     private readonly config: ConfigService,
+    private readonly storage: StorageService,
   ) {}
 
   @Public()
@@ -63,22 +65,24 @@ export class ShareController {
 
     // First uploaded photo, absolute. Legacy inline base64 rows are skipped -
     // a data: URL is useless to a crawler.
-    const raw = product.images?.[0];
-    let image = raw?.startsWith('http')
-      ? raw
-      : raw?.startsWith('/')
-        ? `${webUrl}${raw}`
-        : undefined;
-
+    //
     // Chat apps pick the card layout from the image dimensions: big images get
     // the huge edge-to-edge photo card, small ones get a compact thumbnail
-    // beside the title/price text. A 240×240 square (media proxy crops) lands
-    // in the compact range everywhere: WhatsApp needs <300px wide, Facebook/
-    // Messenger show the side square between 200×200 and 600×315.
-    const thumb = image?.includes('/media/');
-    if (thumb) {
-      image += '?s=240';
-    }
+    // beside the title/price text. A 240×240 square lands in the compact range
+    // everywhere: WhatsApp needs <300px wide, Facebook/Messenger show the side
+    // square between 200×200 and 600×315. The CDN only holds width-scaled
+    // copies, so our own photos go through the media proxy's square crop
+    // (crawler traffic only, cached by nginx).
+    const raw = product.images?.[0];
+    const key = this.storage.keyFromUrl(raw);
+    const thumb = Boolean(key);
+    const image = key
+      ? `${webUrl}/api/media/${key}?s=240`
+      : raw?.startsWith('http')
+        ? raw
+        : raw?.startsWith('/')
+          ? `${webUrl}${raw}`
+          : undefined;
 
     const symbol = SYMBOLS[shop.currency] ?? `${shop.currency} `;
     const priceLine =

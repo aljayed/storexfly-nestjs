@@ -168,30 +168,34 @@ export class EnvironmentVariables {
   @Transform(({ value }) => parseInt(value, 10))
   THROTTLE_LIMIT = 120;
 
-  // ── S3-compatible object storage (optional) ───────────────
+  // ── Cloudflare R2 object storage (optional) ───────────────
   @IsString()
   @IsOptional()
-  S3_ENDPOINT = '';
+  R2_ACCOUNT_ID = '';
 
   @IsString()
   @IsOptional()
-  S3_REGION = 'eu2';
+  R2_ENDPOINT = '';
 
   @IsString()
   @IsOptional()
-  S3_BUCKET = '';
+  R2_ACCESS_KEY_ID = '';
 
   @IsString()
   @IsOptional()
-  S3_ACCESS_KEY = '';
+  R2_SECRET_ACCESS_KEY = '';
 
   @IsString()
   @IsOptional()
-  S3_SECRET_KEY = '';
+  R2_PUBLIC_BUCKET = '';
 
   @IsString()
   @IsOptional()
-  S3_PUBLIC_PREFIX = '/api/media';
+  R2_PRIVATE_BUCKET = '';
+
+  @IsString()
+  @IsOptional()
+  MEDIA_PUBLIC_URL = '';
 }
 
 export function validateEnv(

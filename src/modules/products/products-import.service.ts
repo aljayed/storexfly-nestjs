@@ -17,6 +17,7 @@ import {
   type ImportRowResult,
 } from './dto/import-products.dto';
 import { ProductsService } from './products.service';
+import { LEGACY_MEDIA_PREFIX } from '../storage/storage.service';
 import { fetchImageAsDataUrl, RemoteImageError } from './remote-image.util';
 
 /** What an import needs to know about an item already in the shop. */
@@ -45,16 +46,18 @@ const IMAGE_CONCURRENCY = 6;
 @Injectable()
 export class ProductsImportService {
   private readonly logger = new Logger(ProductsImportService.name);
-  private readonly mediaPrefix: string;
+  /** Bases our own media URLs start with: the CDN and the legacy proxy path. */
+  private readonly mediaPrefixes: string[];
 
   constructor(
     @Inject(DRIZZLE) private readonly db: DrizzleDB,
     private readonly productsService: ProductsService,
     config: ConfigService,
   ) {
-    this.mediaPrefix =
-      config.get<{ publicPrefix?: string }>('storage')?.publicPrefix ??
-      '/api/media';
+    const publicUrl = config.get<{ publicUrl?: string }>('storage')?.publicUrl;
+    this.mediaPrefixes = [publicUrl, LEGACY_MEDIA_PREFIX]
+      .filter((p): p is string => !!p)
+      .map((p) => `${p}/`);
   }
 
   async importRows(
@@ -295,7 +298,7 @@ export class ProductsImportService {
 
   /**
    * Turn every row's photo links into storable values, a few downloads at a
-   * time across the whole request. Our own `/api/media/...` links (what an
+   * time across the whole request. Our own media links (what an
    * export writes) pass straight through; anything else is downloaded. A
    * link that fails becomes a warning on its row, never an error.
    */
@@ -342,7 +345,9 @@ export class ProductsImportService {
 
   private async resolveImage(url: string): Promise<string> {
     if (!url) throw new RemoteImageError('The link is empty.');
-    if (url.startsWith(`${this.mediaPrefix}/`)) return url;
+    // Our own links pass through; a legacy /api/media one is upgraded to the
+    // CDN form when the item is saved (StorageService.absorb).
+    if (this.mediaPrefixes.some((p) => url.startsWith(p))) return url;
     if (url.startsWith('data:')) {
       throw new RemoteImageError(
         'Pasted image data is not supported, use a link.',

@@ -51,7 +51,7 @@ function setup(
       },
     },
   };
-  const config = { get: () => ({ publicPrefix: '/api/media' }) };
+  const config = { get: () => ({ publicUrl: 'https://cdn.example.com' }) };
   const service = new ProductsImportService(
     db as never,
     { create, update } as unknown as ProductsService,
@@ -245,6 +245,7 @@ describe('ProductsImportService', () => {
             price: 10,
             images: [
               '/api/media/products/abc.jpg',
+              'https://cdn.example.com/products/def.webp',
               'http://127.0.0.1/secret.png',
               'ftp://example.com/a.png',
               'data:image/png;base64,AAAA',
@@ -258,6 +259,7 @@ describe('ProductsImportService', () => {
     expect(results[0].warnings).toHaveLength(3);
     expect(create.mock.calls[0][1].images).toEqual([
       '/api/media/products/abc.jpg',
+      'https://cdn.example.com/products/def.webp',
     ]);
   });
 
