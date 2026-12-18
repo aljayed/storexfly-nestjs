@@ -1,14 +1,16 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
-import { Transform } from 'class-transformer';
+import { Transform, Type } from 'class-transformer';
 import {
   Equals,
   IsEmail,
+  IsObject,
   IsOptional,
   IsString,
   Matches,
   MaxLength,
   MinLength,
   ValidateIf,
+  ValidateNested,
 } from 'class-validator';
 
 export class EmailLoginDto {
@@ -21,11 +23,50 @@ export class EmailLoginDto {
   email!: string;
 }
 
-export class EmailCodeDto extends EmailLoginDto {
-  @ApiProperty({ example: '012345' })
+const HEX_256 = /^[a-f0-9]{64}$/;
+
+export class EmailLoginLinkRequestDto {
   @IsString()
-  @Matches(/^\d{6}$/, { message: 'Enter the six-digit code from your email' })
-  code!: string;
+  @MaxLength(255)
+  origin!: string;
+
+  @IsString()
+  @Matches(HEX_256)
+  challenge!: string;
+}
+
+export class StartEmailLoginDto extends EmailLoginDto {
+  @IsOptional()
+  @IsObject()
+  @ValidateNested()
+  @Type(() => EmailLoginLinkRequestDto)
+  link?: EmailLoginLinkRequestDto;
+}
+
+class EmailLoginLinkDto {
+  @IsString()
+  @Matches(HEX_256)
+  token!: string;
+
+  @IsString()
+  @Matches(HEX_256)
+  verifier!: string;
+}
+
+export class EmailCodeDto extends EmailLoginDto {
+  @ApiPropertyOptional({ example: '012345' })
+  @ValidateIf(
+    (dto: EmailCodeDto) => dto.link === undefined || dto.code !== undefined,
+  )
+  @IsString()
+  @Matches(/^\d{6}$/, { message: 'Enter the six-digit OTP from your email' })
+  code?: string;
+
+  @ValidateIf((dto: EmailCodeDto) => dto.link !== undefined)
+  @IsObject()
+  @ValidateNested()
+  @Type(() => EmailLoginLinkDto)
+  link?: EmailLoginLinkDto;
 }
 
 export class AccountCodeDto extends EmailCodeDto {

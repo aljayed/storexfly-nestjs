@@ -1,4 +1,8 @@
-import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
+import {
+  ApiProperty,
+  ApiPropertyOptional,
+  IntersectionType,
+} from '@nestjs/swagger';
 import {
   IsOptional,
   IsString,
@@ -7,10 +11,9 @@ import {
   MaxLength,
   MinLength,
 } from 'class-validator';
-import { EmailLoginDto } from './email-login.dto';
+import { EmailCodeDto, StartEmailLoginDto } from './email-login.dto';
 
-/** Stage 1 of admin login - workspace + credentials. */
-export class AdminLoginDto extends EmailLoginDto {
+class ShopWorkspaceDto {
   @ApiProperty({
     example: 'mango-shop',
     description: 'Shop handle (workspace) - hoomri.com/admin/<workspace>',
@@ -21,11 +24,15 @@ export class AdminLoginDto extends EmailLoginDto {
   workspace!: string;
 }
 
-export class AdminEmailCodeDto extends AdminLoginDto {
-  @IsString()
-  @Matches(/^\d{6}$/, { message: 'Enter the six-digit code from your email' })
-  code!: string;
-}
+export class AdminLoginDto extends IntersectionType(
+  StartEmailLoginDto,
+  ShopWorkspaceDto,
+) {}
+
+export class AdminEmailCodeDto extends IntersectionType(
+  EmailCodeDto,
+  ShopWorkspaceDto,
+) {}
 
 /** Seller→admin elevation / shop switch - optionally pick which owned shop. */
 export class AdminSessionDto {

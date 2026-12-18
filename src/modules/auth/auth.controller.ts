@@ -22,7 +22,7 @@ import { StorefrontSession } from '../../common/decorators/storefront-session.de
 import type { SellerPrincipal } from '../../common/types/principal';
 import { UserResponse } from '../users/dto/user.response';
 import { AuthService } from './auth.service';
-import { AccountCodeDto, EmailLoginDto } from './dto/email-login.dto';
+import { AccountCodeDto, StartEmailLoginDto } from './dto/email-login.dto';
 import {
   VerifyEmailConfirmDto,
   VerifyEmailStartDto,
@@ -55,8 +55,8 @@ export class AuthController {
   @Post('login/start')
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Send a one-time email sign-in code' })
-  start(@Body() dto: EmailLoginDto) {
-    return this.auth.startLogin(dto.email);
+  start(@Body() dto: StartEmailLoginDto) {
+    return this.auth.startLogin(dto);
   }
 
   @Public()

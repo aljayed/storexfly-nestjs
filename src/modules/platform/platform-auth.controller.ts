@@ -15,7 +15,7 @@ import { PlatformAnyStaff } from '../../common/decorators/platform-area.decorato
 import { Public } from '../../common/decorators/public.decorator';
 import { PlatformJwtAuthGuard } from '../../common/guards/platform-jwt-auth.guard';
 import type { PlatformPrincipal } from '../../common/types/principal';
-import { EmailCodeDto, EmailLoginDto } from '../auth/dto/email-login.dto';
+import { EmailCodeDto, StartEmailLoginDto } from '../auth/dto/email-login.dto';
 import { LoginSessionService } from '../auth/login-session.service';
 import { PlatformCodeDto } from './dto/platform-login.dto';
 import { PlatformAuthService } from './platform-auth.service';
@@ -31,8 +31,8 @@ export class PlatformAuthController {
   @Public()
   @Throttle({ default: { limit: 5, ttl: 60_000 } })
   @Post('login/start')
-  start(@Body() dto: EmailLoginDto) {
-    return this.auth.startLogin(dto.email);
+  start(@Body() dto: StartEmailLoginDto) {
+    return this.auth.startLogin(dto);
   }
 
   @Public()

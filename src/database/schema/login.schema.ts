@@ -16,6 +16,7 @@ export const loginCodes = pgTable(
     scope: text('scope').notNull(),
     email: text('email').notNull(),
     digest: text('digest'),
+    linkDigest: text('link_digest'),
     expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
     sentAt: timestamp('sent_at', { withTimezone: true }).notNull(),
     windowStart: timestamp('window_start', { withTimezone: true }).notNull(),

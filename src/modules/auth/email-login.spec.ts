@@ -2,7 +2,11 @@ import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
 import { plainToInstance } from 'class-transformer';
 import { validate } from 'class-validator';
-import { AccountCodeDto } from './dto/email-login.dto';
+import {
+  AccountCodeDto,
+  EmailCodeDto,
+  StartEmailLoginDto,
+} from './dto/email-login.dto';
 import { TokenService } from './token.service';
 
 describe('email login input', () => {
@@ -24,6 +28,26 @@ describe('email login input', () => {
     expect((await validate(dto)).map(({ property }) => property)).toEqual([
       'agreed',
     ]);
+  });
+
+  it('accepts a link only with its browser verifier', async () => {
+    const proof = {
+      email: 'shopper@example.com',
+      link: { token: 'c'.repeat(64), verifier: 'a'.repeat(64) },
+    };
+    expect(await validate(plainToInstance(EmailCodeDto, proof))).toEqual([]);
+    const missingVerifier = { ...proof, link: { token: proof.link.token } };
+    expect(
+      (await validate(plainToInstance(EmailCodeDto, missingVerifier)))[0]
+        ?.children?.[0]?.property,
+    ).toBe('verifier');
+  });
+
+  it('accepts an OTP request without browser storage', async () => {
+    const dto = plainToInstance(StartEmailLoginDto, {
+      email: 'shopper@example.com',
+    });
+    expect(await validate(dto)).toEqual([]);
   });
 });
 

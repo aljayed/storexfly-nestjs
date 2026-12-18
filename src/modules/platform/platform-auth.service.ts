@@ -24,7 +24,10 @@ import {
 import { TokenService } from '../auth/token.service';
 import { PlatformAuditService } from '../platform-audit/platform-audit.service';
 import type { PlatformCodeDto } from './dto/platform-login.dto';
-import type { EmailCodeDto } from '../auth/dto/email-login.dto';
+import type {
+  EmailCodeDto,
+  StartEmailLoginDto,
+} from '../auth/dto/email-login.dto';
 import { LoginCodeService } from '../auth/login-code.service';
 import { LoginSessionService } from '../auth/login-session.service';
 
@@ -60,15 +63,16 @@ export class PlatformAuthService {
     @Inject(DRIZZLE) private readonly db: DrizzleDB,
   ) {}
 
-  async startLogin(email: string) {
+  async startLogin(dto: StartEmailLoginDto) {
+    const { email } = dto;
     const eligible =
       email === this.ownerEmail() || !!(await this.findStaff(email));
-    return this.loginCodes.send('platform', email, eligible);
+    return this.loginCodes.send('platform', dto, { eligible });
   }
 
   async login(dto: EmailCodeDto, req: Request): Promise<PlatformSignInStep> {
-    const { email, code } = dto;
-    await this.loginCodes.verify('platform', email, code);
+    const { email } = dto;
+    await this.loginCodes.verify('platform', dto);
     const staff =
       email === this.ownerEmail()
         ? await this.ensureOwner(email)

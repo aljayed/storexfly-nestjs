@@ -40,7 +40,9 @@ Swagger: `http://localhost:3000/api/docs`
 
 Use the seeded account `maya@mango-shop.com` to sign in locally. For direct shop console access, use workspace `mango-shop` and the authenticator secret printed by `pnpm db:seed`. When SMTP is unset in development, the API logs the sign-in email.
 
-For deployment, apply migration `0123_email_login` and configure `MAIL_HOST`, `MAIL_PORT`, `MAIL_USER`, `MAIL_PASS`, and `MAIL_FROM`. Set `MAIL_SECURE` to match the SMTP transport. The `PLATFORM_ADMIN_EMAIL` inbox must be accessible to the platform owner. Existing accounts use their current email and retain their account ID, orders, and shops. Sessions issued after a verified email code persist in browser site data and can be revoked on sign-out.
+A sign-in email includes a six-digit OTP and, on trusted origins, a verification button. The link works for ten minutes in the browser that requested it. The OTP works as a fallback from a different browser. Using either credential to sign in consumes both. New accounts still require a name and policy agreement, and consoles keep their existing authenticator checks.
+
+For deployment, apply migrations through `0124_email_login_links` and configure `MAIL_HOST`, `MAIL_PORT`, `MAIL_USER`, `MAIL_PASS`, and `MAIL_FROM`. Set `MAIL_SECURE` to match the SMTP transport. The `PLATFORM_ADMIN_EMAIL` inbox must be accessible to the platform owner. Existing accounts use their current email and retain their account ID, orders, and shops. Sessions issued after a verified email code persist in browser site data and can be revoked on sign-out.
 
 ## Project structure
 

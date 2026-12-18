@@ -64,11 +64,15 @@ export class AdminAuthService {
   ) {}
 
   startLogin(dto: AdminLoginDto) {
-    return this.loginCodes.send('shop', dto.email);
+    return this.loginCodes.send('shop', dto, {
+      workspace: handleize(dto.workspace),
+    });
   }
 
   async login(dto: AdminEmailCodeDto): Promise<AdminLoginResult> {
-    await this.loginCodes.verify('shop', dto.email, dto.code);
+    await this.loginCodes.verify('shop', dto, {
+      workspace: handleize(dto.workspace),
+    });
     const { shop, seller, admin: existing } = await this.findWorkspace(dto);
     if (
       !shop ||
@@ -132,7 +136,7 @@ export class AdminAuthService {
     return { adminUser: this.toView(admin, shopId, role), token };
   }
 
-  private async findWorkspace(dto: AdminLoginDto) {
+  private async findWorkspace(dto: Pick<AdminLoginDto, 'workspace' | 'email'>) {
     const [shop, seller, admin] = await Promise.all([
       this.db.query.shops.findFirst({
         where: eq(shops.handle, handleize(dto.workspace)),

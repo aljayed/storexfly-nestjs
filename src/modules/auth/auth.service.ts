@@ -21,7 +21,7 @@ import { RiskService } from '../risk/risk.service';
 import { UserResponse } from '../users/dto/user.response';
 import { UsersService } from '../users/users.service';
 import { EmailOtpService } from './email-otp.service';
-import type { AccountCodeDto } from './dto/email-login.dto';
+import type { AccountCodeDto, StartEmailLoginDto } from './dto/email-login.dto';
 import { LoginCodeService } from './login-code.service';
 import { LoginSessionService } from './login-session.service';
 import { OtpService, type PhoneCodeSent } from './otp.service';
@@ -67,8 +67,8 @@ export class AuthService {
     private readonly risk: RiskService,
   ) {}
 
-  startLogin(email: string) {
-    return this.loginCodes.send('account', email);
+  startLogin(dto: StartEmailLoginDto) {
+    return this.loginCodes.send('account', dto);
   }
 
   async confirmLogin(
@@ -84,12 +84,9 @@ export class AuthService {
         );
       await this.blockedWords.assertClean(dto.name!);
     }
-    await this.loginCodes.verify(
-      'account',
-      dto.email,
-      dto.code,
-      !!existing || create,
-    );
+    await this.loginCodes.verify('account', dto, {
+      consume: !!existing || create,
+    });
     if (!existing && !create) return { registrationRequired: true };
 
     let user: UserRow;
