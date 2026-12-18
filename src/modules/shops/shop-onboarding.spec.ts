@@ -38,9 +38,8 @@ function harness() {
       users: {
         findFirst: jest
           .fn()
-          // The contact check, then the face check; later lookups are for
+          // The contact check; later lookups are for
           // somebody else holding the handle.
-          .mockResolvedValueOnce(contact)
           .mockResolvedValueOnce(contact)
           .mockResolvedValue(undefined),
       },
@@ -128,17 +127,21 @@ describe('shop onboarding persistence', () => {
     expect(h.db.transaction).not.toHaveBeenCalled();
   });
 
-  // A shop is free, so the thing rationed is shops per person: the account
-  // must have passed the face check before one is written.
-  it('refuses an account whose face is not verified', async () => {
+  it('opens a shop with verified contacts without requiring face verification', async () => {
     const h = harness();
     h.db.query.users.findFirst
       .mockReset()
       .mockResolvedValue({ ...contact, faceVerifiedAt: null });
-    await expect(createShop(h.service, contact.id, payload)).rejects.toThrow(
-      'Verify your face',
-    );
-    expect(h.db.transaction).not.toHaveBeenCalled();
+    const faceGate = jest.spyOn(h.service, 'assertFaceVerified');
+    await expect(createShop(h.service, contact.id, payload)).resolves.toMatchObject({ id: 'shop-test' });
+    expect(faceGate).not.toHaveBeenCalled();
+    expect(h.db.transaction).toHaveBeenCalledTimes(1);
+  });
+
+  it('retains the face verification gate for future use', async () => {
+    const h = harness();
+    h.db.query.users.findFirst.mockReset().mockResolvedValue({ ...contact, faceVerifiedAt: null });
+    await expect(h.service.assertFaceVerified(contact.id)).rejects.toThrow('Verify your face');
   });
 
   it('asks for one public contact on the shop itself', async () => {

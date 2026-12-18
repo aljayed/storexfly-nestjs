@@ -1,7 +1,7 @@
 import {
-  ExecutionContext,
   ForbiddenException,
   Injectable,
+  UnauthorizedException,
 } from '@nestjs/common';
 import { AuthGuard } from '@nestjs/passport';
 import type { AdminPrincipal } from '../types/principal';
@@ -14,9 +14,8 @@ import type { AdminPrincipal } from '../types/principal';
 @Injectable()
 export class AdminJwtAuthGuard extends AuthGuard('admin-jwt') {
   handleRequest<T = AdminPrincipal>(err: unknown, user: unknown): T {
-    if (err || !user) {
-      throw new ForbiddenException('Admin authentication required');
-    }
+    if (err) throw err;
+    if (!user) throw new UnauthorizedException('Admin authentication required');
     const principal = user as AdminPrincipal;
     if (!principal.twoFactorVerified) {
       throw new ForbiddenException('Two-factor verification required');

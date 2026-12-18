@@ -1,10 +1,13 @@
+import { platformCourierMoney, type CourierSettlementOrder } from '../../common/utils/courier-settlement.util';
 import type {
   PaymentMethodRow,
   SettlementMethodSnapshot,
   SettlementRow,
+  SettlementCourierCharge,
 } from '../../database/schema';
 import {
   CARD_FEE_BP,
+  CARRYBEE_COD,
   FIRST_MONTHLY_PERIOD,
   LEGACY_CUTOFF_DAY,
   LEGACY_WINDOW_END_DAY,
@@ -28,6 +31,9 @@ import { zonedParts, zonedTime } from '../../common/utils/report-window.util';
 
 /** Raw money buckets for one shop-month: per method code, all integer cents. */
 export interface Buckets {
+  courierDeliveryFeeCents?: number;
+  courierCharges?: SettlementCourierCharge[];
+  pendingCourierCharges?: number;
   processingShortfallCents: number;
   resellerMarginCents: number;
   ordersCount: number;
@@ -39,6 +45,9 @@ export interface Buckets {
 
 /** A month classified against the payment-method catalog. */
 export interface MonthCore {
+  courierDeliveryFeeCents?: number;
+  courierCharges?: SettlementCourierCharge[];
+  pendingCourierCharges?: number;
   processingShortfallCents: number;
   resellerMarginCents: number;
   ordersCount: number;
@@ -53,6 +62,7 @@ export type MethodCatalog = Map<string, PaymentMethodRow>;
 
 export function emptyBuckets(): Buckets {
   return {
+    courierDeliveryFeeCents: 0, courierCharges: [], pendingCourierCharges: 0,
     ordersCount: 0,
     totalCents: 0,
     manualCents: 0,
@@ -74,6 +84,86 @@ export function addOrder(
   // was paid directly, so like COD they carry no fee and no payout.
   if (!method) b.manualCents += cents;
   else b.byCode.set(method, (b.byCode.get(method) ?? 0) + cents);
+}
+
+/** Bucket platform-held online/courier receipts, actual delivery costs, and
+ * seller-collected cash separately. Delivery is deducted once per parcel. */
+export function addOrderForSettlement(
+  bucket: Buckets,
+  order: {
+    paymentMethod: string | null;
+    totalCents: number;
+    advanceCents: number;
+    pay: string;
+    shopId?: string;
+    resellerShopId?: string | null;
+    resellerMarginCents?: number;
+  } & CourierSettlementOrder,
+  beneficiaryShopId?: string,
+  catalog?: MethodCatalog,
+): void {
+  const courier = catalog ? platformCourierMoney(order, catalog) : null;
+  if (courier && (!order.resellerShopId || beneficiaryShopId !== order.resellerShopId)) {
+    if (courier.onlineCents > 0) addOrder(bucket, order.paymentMethod, courier.onlineCents, 1);
+    if (courier.cashCents > 0) addOrder(bucket, CARRYBEE_COD.code, courier.cashCents, courier.onlineCents > 0 ? 0 : 1);
+    if (courier.sellerHeldCents > 0) {
+      // Shown for context like any seller-collected money; never paid out.
+      const gateway = order.paymentMethod
+        ? catalog?.get(order.paymentMethod)?.gateway
+        : undefined;
+      addOrder(
+        bucket,
+        gateway && gateway !== 'none' ? 'cod' : order.paymentMethod,
+        courier.sellerHeldCents,
+        courier.grossCents > 0 ? 0 : 1,
+      );
+    } else if (courier.grossCents === 0) addOrder(bucket, null, 0, 1);
+    bucket.courierDeliveryFeeCents = (bucket.courierDeliveryFeeCents ?? 0) + courier.deliveryFeeCents;
+    bucket.pendingCourierCharges = (bucket.pendingCourierCharges ?? 0) + Number(courier.missingCharge);
+    (bucket.courierCharges ??= []).push({ orderId: order.id, reference: order.reference,
+      consignmentId: order.courierConsignmentId!, deliveryFeeCents: courier.deliveryFeeCents });
+    bucket.resellerMarginCents += courier.marginCents;
+    bucket.processingShortfallCents += courier.shortfallCents;
+    return;
+  }
+  if (order.resellerShopId) {
+    if (beneficiaryShopId === order.resellerShopId) {
+      addOrder(
+        bucket,
+        RESELLER_ONLINE_MARGIN.code,
+        order.resellerMarginCents ?? 0,
+        1,
+      );
+    } else {
+      // The wholesaler carries processing on the entire online receipt.
+      // The reseller receives their full margin without a second fee.
+      addOrder(bucket, order.paymentMethod, order.totalCents, 1);
+      if (
+        order.paymentMethod &&
+        catalog?.get(order.paymentMethod)?.gateway !== 'none' &&
+        catalog?.has(order.paymentMethod)
+      ) {
+        bucket.resellerMarginCents += order.resellerMarginCents ?? 0;
+        const processing = feeCents(
+          order.totalCents,
+          catalog.get(order.paymentMethod)!.feeBp,
+        );
+        bucket.processingShortfallCents += Math.max(
+          0,
+          processing - (order.totalCents - (order.resellerMarginCents ?? 0)),
+        );
+      }
+    }
+    return;
+  }
+  if (order.advanceCents > 0) {
+    addOrder(bucket, order.paymentMethod, order.advanceCents, 1);
+    if (order.pay === 'Paid') {
+      addOrder(bucket, 'cod', order.totalCents - order.advanceCents, 0);
+    }
+    return;
+  }
+  addOrder(bucket, order.paymentMethod, order.totalCents, 1);
 }
 
 /**
@@ -106,6 +196,11 @@ export function classify(b: Buckets, catalog: MethodCatalog): MonthCore {
       });
       continue;
     }
+    if (code === CARRYBEE_COD.code) {
+      online.push({ code, title: CARRYBEE_COD.title, cents, feeBp: CARRYBEE_COD.feeBp,
+        feeCents: feeCents(cents, CARRYBEE_COD.feeBp) });
+      continue;
+    }
     const method = catalog.get(code);
     if (!method) otherCents += cents;
     else if (method.kind === 'cod') codCents += cents;
@@ -122,6 +217,8 @@ export function classify(b: Buckets, catalog: MethodCatalog): MonthCore {
   }
   online.sort((a, b2) => b2.cents - a.cents);
   return {
+    courierDeliveryFeeCents: b.courierDeliveryFeeCents ?? 0,
+    courierCharges: b.courierCharges ?? [], pendingCourierCharges: b.pendingCourierCharges ?? 0,
     processingShortfallCents: b.processingShortfallCents ?? 0,
     resellerMarginCents: b.resellerMarginCents ?? 0,
     ordersCount: b.ordersCount,
@@ -155,6 +252,8 @@ export function snapshotCore(paid: SettlementRow): MonthCore {
       },
     ].filter((m) => m.cents > 0);
   return {
+    courierDeliveryFeeCents: paid.courierDeliveryFeeCents ?? 0,
+    courierCharges: paid.courierCharges ?? [], pendingCourierCharges: 0,
     processingShortfallCents: paid.processingShortfallCents ?? 0,
     resellerMarginCents: paid.resellerMarginCents ?? 0,
     ordersCount: paid.ordersCount,
@@ -173,6 +272,7 @@ export function payoutCents(core: MonthCore): number {
   return Math.max(
     0,
     core.online.reduce((sum, m) => sum + m.cents - m.feeCents, 0) -
+      (core.courierDeliveryFeeCents ?? 0) -
       (core.resellerMarginCents ?? 0) +
       (core.processingShortfallCents ?? 0),
   );

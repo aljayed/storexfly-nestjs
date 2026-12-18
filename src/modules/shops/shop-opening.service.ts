@@ -103,8 +103,8 @@ export class ShopOpeningService implements OnModuleInit, OnModuleDestroy {
    * is no payment page to be away on.
    *
    * What stands where the payment stood is the person: a verified email and
-   * phone, a face that is on no other account (ShopsService.prepareShop asks
-   * for all three), and no shop already - one free shop each.
+   * phone, and no shop already - one free shop per account. Face verification
+   * is retained but currently disabled in ShopsService.prepareShop.
    */
   async openFree(ownerId: string, dto: CreateShopDto): Promise<ShopResponse> {
     const values = await this.shops.prepareShop(ownerId, dto);

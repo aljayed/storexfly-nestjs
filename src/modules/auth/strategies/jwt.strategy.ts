@@ -4,6 +4,7 @@ import { PassportStrategy } from '@nestjs/passport';
 import { ExtractJwt, Strategy } from 'passport-jwt';
 import type { SellerPrincipal } from '../../../common/types/principal';
 import { UsersService } from '../../users/users.service';
+import { LoginSessionService } from '../login-session.service';
 import type { SellerJwtPayload } from '../interfaces/jwt-payload.interface';
 
 /**
@@ -15,6 +16,7 @@ export class JwtStrategy extends PassportStrategy(Strategy, 'jwt') {
   constructor(
     config: ConfigService,
     private readonly users: UsersService,
+    private readonly sessions: LoginSessionService,
   ) {
     super({
       jwtFromRequest: ExtractJwt.fromAuthHeaderAsBearerToken(),
@@ -31,8 +33,13 @@ export class JwtStrategy extends PassportStrategy(Strategy, 'jwt') {
     if (!user) {
       throw new UnauthorizedException('Account no longer exists');
     }
+    if (!payload.sid && user.legacySessionsRevoked) {
+      throw new UnauthorizedException('Session ended');
+    }
+    await this.sessions.assertActive(payload.sid, 'seller', user.id);
     return {
       kind: 'seller',
+      sessionId: payload.sid,
       id: user.id,
       email: user.email ?? undefined,
       name: user.name,

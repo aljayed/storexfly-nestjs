@@ -20,6 +20,11 @@ export class SettlementMethodResponse {
  * carries one row per month and each document is megabytes.
  */
 export class SettlementReceiptResponse {
+  @ApiPropertyOptional({ description: 'Frozen charge breakdown for this transfer, in major units' })
+  breakdown?: {
+    collected: number; fees: number; courierDeliveryFee: number;
+    resellerMargin: number; chargeShortfall: number; duesDeducted: number;
+  };
   @ApiProperty({ description: "Position in this cycle's receipts" })
   index!: number;
   @ApiPropertyOptional({ example: 'bkash-sept-payout.pdf' })
@@ -55,7 +60,7 @@ export class SettlementMonthResponse {
   total!: number;
   @ApiProperty({ description: 'Collected by the seller in cash - no payout' })
   cod!: number;
-  @ApiProperty({ description: 'Total collected through online methods' })
+  @ApiProperty({ description: 'Platform-held online and CarryBee COD collections' })
   online!: number;
   @ApiProperty({ description: 'Orders recorded manually (no gateway)' })
   other!: number;
@@ -66,6 +71,14 @@ export class SettlementMonthResponse {
   methods!: SettlementMethodResponse[];
   @ApiProperty({ description: 'Total fees deducted from the online volume' })
   fees!: number;
+  @ApiProperty({ description: 'Latest CarryBee delivery charges deducted at settlement; frozen after payment' })
+  courierDeliveryFee!: number;
+  @ApiProperty({ description: 'Parcels whose courier delivery charge is not yet available' })
+  pendingCourierCharges!: number;
+  @ApiProperty({ description: 'Whether courier charges were itemized in this payout record' })
+  chargesItemized!: boolean;
+  @ApiProperty({ description: 'Per-parcel delivery-charge snapshot' })
+  courierCharges!: { orderId?: string; reference?: string; consignmentId: string; deliveryFee: number }[];
   @ApiProperty({
     description: 'Reseller margin withheld in full from supplier receipts',
   })
@@ -76,7 +89,7 @@ export class SettlementMonthResponse {
   })
   processingShortfall!: number;
   @ApiProperty({
-    description: 'Online revenue minus fees - what gets paid out',
+    description: 'Platform-held collections minus fees, courier delivery charges and supplier deductions',
   })
   payout!: number;
   @ApiPropertyOptional({

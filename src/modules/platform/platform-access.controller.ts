@@ -46,7 +46,7 @@ export class PlatformAccessController {
   }
 
   @Post('staff')
-  @ApiOperation({ summary: 'Add a staff member (returns a one-time password)' })
+  @ApiOperation({ summary: 'Add a staff member who can sign in by email' })
   createStaff(
     @CurrentUser() actor: PlatformPrincipal,
     @Body() dto: CreatePlatformStaffDto,
@@ -62,15 +62,6 @@ export class PlatformAccessController {
     @Body() dto: UpdatePlatformStaffDto,
   ) {
     return this.access.updateStaff(actor, id, dto);
-  }
-
-  @Post('staff/:id/reset-password')
-  @ApiOperation({ summary: 'Issue a new one-time password' })
-  resetPassword(
-    @CurrentUser() actor: PlatformPrincipal,
-    @Param('id', ParseUUIDPipe) id: string,
-  ) {
-    return this.access.resetPassword(actor, id);
   }
 
   @Post('staff/:id/reset-2fa')

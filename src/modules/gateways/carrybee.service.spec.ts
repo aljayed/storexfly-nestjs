@@ -20,4 +20,22 @@ describe('CarryBee booking outcomes', () => {
     else request.mockResolvedValue(new Response('{}', { status: kind === 'server' ? 503 : 200 }));
     await expect(new CarrybeeService().createOrder(config, parcel)).rejects.toBeInstanceOf(CarrybeeBookingUncertain);
   });
+  it('reads revised decimal delivery charges and zero COD fees from order details', async () => {
+    const request = jest.spyOn(global, 'fetch').mockResolvedValue(new Response(JSON.stringify({ data: {
+      consignment_id: 'CB-123', transfer_status: 'at-the-sorting-hub', delivery_fee: '120.50', cod_fee: 0,
+      updated_at: '2026-11-16T10:00:00Z',
+    } }), { status: 200 }));
+    expect(await new CarrybeeService().details(config, 'CB-123')).toMatchObject({
+      consignmentId: 'CB-123', status: 'at_the_sorting_hub', deliveryFeeCents: 12050, codFeeCents: 0,
+      collectedCents: null, updatedAt: new Date('2026-11-16T10:00:00Z'),
+    });
+    expect(request).toHaveBeenCalledWith('https://sandbox.carrybee.com/api/v2/orders/CB-123/details',
+      expect.objectContaining({ method: 'GET' }));
+  });
+  it('keeps missing fees unknown instead of turning them into a zero charge', async () => {
+    jest.spyOn(global, 'fetch').mockResolvedValue(new Response(JSON.stringify({ data: {
+      consignment_id: 'CB-123', transfer_status: 'picked',
+    } }), { status: 200 }));
+    expect(await new CarrybeeService().details(config, 'CB-123')).toMatchObject({ deliveryFeeCents: null, codFeeCents: null });
+  });
 });

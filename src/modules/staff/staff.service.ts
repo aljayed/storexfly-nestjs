@@ -8,13 +8,9 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import * as bcrypt from 'bcryptjs';
 import { createHash, randomBytes } from 'crypto';
-import { and, eq } from 'drizzle-orm';
-import {
-  permissionsForRole,
-  type InvitableRole,
-} from '../../common/auth/admin-permissions';
+import { and, eq, gt, isNull } from 'drizzle-orm';
+import { type InvitableRole } from '../../common/auth/admin-permissions';
 import type { AdminPrincipal } from '../../common/types/principal';
 import { DRIZZLE } from '../../database/database.constants';
 import type { DrizzleDB } from '../../database/drizzle.types';
@@ -27,12 +23,9 @@ import {
   type AdminUserRow,
   type ShopRow,
 } from '../../database/schema';
-import type { AdminUserView } from '../auth/admin-auth.service';
 import { AdminUsersService } from '../auth/admin-users.service';
-import { TokenService } from '../auth/token.service';
 import { MailService } from '../mail/mail.service';
 
-const BCRYPT_ROUNDS = 12;
 const INVITE_TTL_MS = 24 * 60 * 60 * 1000; // links are valid for 1 day
 
 /** Seller-facing names for the assignable access tiers. */
@@ -70,14 +63,10 @@ export interface InvitePreview {
   invitedByName: string | null;
 }
 
-export type AcceptInviteResult =
-  | { alreadyMember: true; workspace: string }
-  | {
-      alreadyMember: false;
-      adminUser: AdminUserView;
-      token: string;
-      workspace: string;
-    };
+export interface AcceptInviteResult {
+  alreadyMember: boolean;
+  workspace: string;
+}
 
 /**
  * Shop-console access management: the team roster and the email-invite
@@ -89,7 +78,6 @@ export class StaffService {
   constructor(
     @Inject(DRIZZLE) private readonly db: DrizzleDB,
     private readonly adminUsers: AdminUsersService,
-    private readonly tokens: TokenService,
     private readonly mail: MailService,
     private readonly config: ConfigService,
   ) {}
@@ -291,70 +279,57 @@ export class StaffService {
   }
 
   /**
-   * Public: consume the invite. Creates the console account and signs the
-   * invitee straight in (same token shape the admin login flow returns).
+   * Public: consume the invite and grant access to the invited email address.
    */
-  async accept(
-    token: string,
-    name: string,
-    password: string,
-  ): Promise<AcceptInviteResult> {
+  async accept(token: string, name: string): Promise<AcceptInviteResult> {
     const invite = await this.requireValidToken(token);
     const shop = await this.requireShop(invite.shopId);
 
-    const existing = await this.adminUsers.findByEmail(invite.email);
-    if (existing && existing.shopId !== invite.shopId) {
-      throw new ConflictException(
-        'This email already has console access on another shop',
+    return this.db.transaction(async (tx) => {
+      const now = new Date();
+      const [accepted] = await tx
+        .update(adminInvites)
+        .set({ acceptedAt: now })
+        .where(
+          and(
+            eq(adminInvites.id, invite.id),
+            eq(adminInvites.tokenHash, invite.tokenHash),
+            isNull(adminInvites.acceptedAt),
+            gt(adminInvites.expiresAt, now),
+          ),
+        )
+        .returning();
+      if (!accepted) {
+        throw new NotFoundException(
+          'This invite link expired or was already used',
+        );
+      }
+
+      const created = await this.adminUsers.createIfAbsent(
+        {
+          name: name.trim(),
+          email: accepted.email,
+          role: accepted.role,
+          shopId: accepted.shopId,
+        },
+        tx,
       );
-    }
-    if (existing) {
-      // Already on this team (e.g. the invite doubled as a role change):
-      // apply the invited role, keep their existing password.
-      if (existing.role !== 'owner' && existing.role !== invite.role) {
-        await this.db
+      if (created) return { alreadyMember: false, workspace: shop.handle };
+
+      const existing = await this.adminUsers.findByEmail(accepted.email, tx);
+      if (!existing || existing.shopId !== accepted.shopId) {
+        throw new ConflictException(
+          'This email already has console access on another shop',
+        );
+      }
+      if (existing.role !== 'owner' && existing.role !== accepted.role) {
+        await tx
           .update(adminUsers)
-          .set({ role: invite.role })
+          .set({ role: accepted.role })
           .where(eq(adminUsers.id, existing.id));
       }
-      await this.markAccepted(invite.id);
       return { alreadyMember: true, workspace: shop.handle };
-    }
-
-    const passwordHash = await bcrypt.hash(password, BCRYPT_ROUNDS);
-    const admin = await this.adminUsers.create({
-      name: name.trim(),
-      email: invite.email,
-      passwordHash,
-      role: invite.role,
-      shopId: invite.shopId,
-      twoFactorEnabled: false,
     });
-    await this.markAccepted(invite.id);
-    await this.adminUsers.markLogin(admin.id);
-
-    const jwt = await this.tokens.signAdminToken({
-      sub: admin.id,
-      email: admin.email,
-      name: admin.name,
-      role: admin.role,
-      shopId: admin.shopId,
-      twoFactorVerified: true,
-    });
-    return {
-      alreadyMember: false,
-      adminUser: {
-        id: admin.id,
-        name: admin.name,
-        email: admin.email,
-        role: admin.role,
-        permissions: permissionsForRole(admin.role),
-        shopId: admin.shopId,
-        twoFactorEnabled: admin.twoFactorEnabled,
-      },
-      token: jwt,
-      workspace: shop.handle,
-    };
   }
 
   /* ── internals ─────────────────────────────────────────────── */
@@ -366,13 +341,6 @@ export class StaffService {
 
   private hash(token: string): string {
     return createHash('sha256').update(token).digest('hex');
-  }
-
-  private async markAccepted(id: string): Promise<void> {
-    await this.db
-      .update(adminInvites)
-      .set({ acceptedAt: new Date() })
-      .where(eq(adminInvites.id, id));
   }
 
   private async requireShop(shopId: string): Promise<ShopRow> {

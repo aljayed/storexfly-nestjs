@@ -1,4 +1,12 @@
-import { Body, Controller, Get, Post, Req, UseGuards } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  Get,
+  Header,
+  Post,
+  Req,
+  UseGuards,
+} from '@nestjs/common';
 import { Throttle } from '@nestjs/throttler';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import type { Request } from 'express';
@@ -7,41 +15,42 @@ import { PlatformAnyStaff } from '../../common/decorators/platform-area.decorato
 import { Public } from '../../common/decorators/public.decorator';
 import { PlatformJwtAuthGuard } from '../../common/guards/platform-jwt-auth.guard';
 import type { PlatformPrincipal } from '../../common/types/principal';
-import {
-  PlatformChangePasswordDto,
-  PlatformCodeDto,
-  PlatformLoginDto,
-  PlatformNewPasswordDto,
-} from './dto/platform-login.dto';
+import { EmailCodeDto, EmailLoginDto } from '../auth/dto/email-login.dto';
+import { LoginSessionService } from '../auth/login-session.service';
+import { PlatformCodeDto } from './dto/platform-login.dto';
 import { PlatformAuthService } from './platform-auth.service';
 
 @ApiTags('platform-admin')
 @Controller('platform/auth')
 export class PlatformAuthController {
-  constructor(private readonly auth: PlatformAuthService) {}
+  constructor(
+    private readonly auth: PlatformAuthService,
+    private readonly sessions: LoginSessionService,
+  ) {}
+
+  @Public()
+  @Throttle({ default: { limit: 5, ttl: 60_000 } })
+  @Post('login/start')
+  start(@Body() dto: EmailLoginDto) {
+    return this.auth.startLogin(dto.email);
+  }
 
   @Public()
   @Throttle({ default: { limit: 10, ttl: 60_000 } })
-  @Post('login')
-  @ApiOperation({ summary: 'Platform console: step 1, email and password' })
-  login(@Body() dto: PlatformLoginDto, @Req() req: Request) {
+  @Header('Cache-Control', 'no-store')
+  @Post('login/confirm')
+  @ApiOperation({ summary: 'Platform console: verify an email sign-in code' })
+  login(@Body() dto: EmailCodeDto, @Req() req: Request) {
     return this.auth.login(dto, req);
   }
 
   @Public()
   @Throttle({ default: { limit: 10, ttl: 60_000 } })
+  @Header('Cache-Control', 'no-store')
   @Post('code')
   @ApiOperation({ summary: 'Platform console: step 2, authenticator code' })
   code(@Body() dto: PlatformCodeDto, @Req() req: Request) {
     return this.auth.verifyCode(dto, req);
-  }
-
-  @Public()
-  @Throttle({ default: { limit: 10, ttl: 60_000 } })
-  @Post('first-password')
-  @ApiOperation({ summary: 'Platform console: replace an assigned password' })
-  firstPassword(@Body() dto: PlatformNewPasswordDto, @Req() req: Request) {
-    return this.auth.setFirstPassword(dto, req);
   }
 
   @Public()
@@ -60,14 +69,9 @@ export class PlatformAuthController {
   @UseGuards(PlatformJwtAuthGuard)
   @PlatformAnyStaff()
   @ApiBearerAuth()
-  @Throttle({ default: { limit: 5, ttl: 60_000 } })
-  @Post('password')
-  @ApiOperation({ summary: 'Platform console: change my password' })
-  changePassword(
-    @CurrentUser() user: PlatformPrincipal,
-    @Body() dto: PlatformChangePasswordDto,
-  ) {
-    return this.auth.changePassword(user, dto);
+  @Post('logout')
+  logout(@CurrentUser() user: PlatformPrincipal) {
+    return this.sessions.revoke(user.sessionId);
   }
 
   @Public()

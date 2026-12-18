@@ -18,8 +18,10 @@ import type { CarrybeeWebhookBody } from '../gateways/carrybee-events';
 import { CourierSettingsService } from '../gateways/courier-settings.service';
 import { OrdersService } from './orders.service';
 
-/** The header CarryBee signs its callbacks with, and expects echoed back. */
+/** The integration handshake header used by existing CarryBee connections. */
 const CB_HEADER = 'x-cb-webhook-integration-header';
+/** Callback header documented on CarryBee's Webhook Events page. */
+const CB_SIGNATURE_HEADER = 'x-carrybee-webhook-signature';
 
 /** The event CarryBee posts when verifying the endpoint on registration. */
 const INTEGRATION_EVENT = 'webhook.integration';
@@ -55,6 +57,7 @@ export class CourierWebhookController {
   @HttpCode(HttpStatus.ACCEPTED)
   async receive(
     @Headers(CB_HEADER) presented: string | undefined,
+    @Headers(CB_SIGNATURE_HEADER) signature: string | undefined,
     @Body() body: CarrybeeWebhookBody,
     @Req() req: Request,
     @Res({ passthrough: true }) res: Response,
@@ -74,18 +77,22 @@ export class CourierWebhookController {
     }
 
     const isHandshake = !body?.event || body.event === INTEGRATION_EVENT;
-    if (!matches(expected, presented)) {
+    const authenticated = (presented !== undefined || signature !== undefined) &&
+      (presented === undefined || matches(expected, presented)) &&
+      (signature === undefined || matches(expected, signature));
+    if (!authenticated) {
       // CarryBee's registration ping arrives with no secret header at all,
       // whatever their docs say - it only checks that our reply carries one.
       // Answering it therefore means handing the secret to a caller that has
       // proved nothing, so it is allowed only inside a window the operator
       // opened seconds ago, only for the handshake, and only once.
       if (
-        isHandshake &&
+        isHandshake && !presented && !signature &&
         (await this.courierSettings.carrybeeRegistrationOpen())
       ) {
         await this.courierSettings.closeCarrybeeRegistration();
         res.setHeader(CB_HEADER, expected);
+        res.setHeader(CB_SIGNATURE_HEADER, expected);
         this.logger.log(
           'Answered a CarryBee registration handshake under the open window; window now shut',
         );
@@ -94,10 +101,10 @@ export class CourierWebhookController {
       // Header names only, never values - enough to see what CarryBee
       // actually sends without writing anyone's secret to the log.
       this.logger.warn(
-        `Rejected a CarryBee webhook: secret ${presented ? 'did not match' : 'header absent'}. Headers seen: ${Object.keys(req.headers).join(', ')}`,
+        `Rejected a CarryBee webhook: secret ${presented || signature ? 'did not match' : 'header absent'}. Headers seen: ${Object.keys(req.headers).join(', ')}`,
       );
       throw new UnauthorizedException(
-        presented
+        presented || signature
           ? 'The webhook secret does not match the one stored on this platform.'
           : 'No webhook secret header was sent. If this is CarryBee\'s registration check, open the registration window in the operator console (Couriers → CarryBee) and press "Add Webhook" again.',
       );
@@ -105,6 +112,7 @@ export class CourierWebhookController {
     // CarryBee's integration check requires the secret echoed back verbatim.
     // Only ever sent to a caller that already proved it knows the value.
     res.setHeader(CB_HEADER, expected);
+    if (signature !== undefined) res.setHeader(CB_SIGNATURE_HEADER, expected);
 
     // The registration handshake is an ordinary event by name, carrying
     // nothing else. Answering it is the whole contract.

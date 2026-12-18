@@ -1,14 +1,11 @@
 import {
-  BadRequestException,
   ForbiddenException,
   Inject,
   Injectable,
   UnauthorizedException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import * as bcrypt from 'bcryptjs';
-import { createHash, timingSafeEqual } from 'crypto';
-import { eq, sql } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import type { Request } from 'express';
 import { authenticator } from 'otplib';
 import * as QRCode from 'qrcode';
@@ -17,7 +14,6 @@ import {
   OWNER_ROLE,
   type PlatformGrants,
 } from '../../common/auth/platform-access';
-import type { PlatformPrincipal } from '../../common/types/principal';
 import { DRIZZLE } from '../../database/database.constants';
 import type { DrizzleDB } from '../../database/drizzle.types';
 import {
@@ -27,16 +23,10 @@ import {
 } from '../../database/schema';
 import { TokenService } from '../auth/token.service';
 import { PlatformAuditService } from '../platform-audit/platform-audit.service';
-import type {
-  PlatformChangePasswordDto,
-  PlatformCodeDto,
-  PlatformLoginDto,
-  PlatformNewPasswordDto,
-} from './dto/platform-login.dto';
-
-export const BCRYPT_ROUNDS = 12;
-// Compared against when the email is unknown, so a miss costs the same time.
-const DUMMY_HASH = bcrypt.hashSync('not-a-real-password', 10);
+import type { PlatformCodeDto } from './dto/platform-login.dto';
+import type { EmailCodeDto } from '../auth/dto/email-login.dto';
+import { LoginCodeService } from '../auth/login-code.service';
+import { LoginSessionService } from '../auth/login-session.service';
 
 export interface PlatformStaffProfile {
   id: string;
@@ -56,59 +46,38 @@ export type PlatformSignInStep =
       otpauthUrl: string;
       qrDataUrl: string;
     }
-  | { stage: 'password'; ticket: string }
   | { stage: 'done'; token: string; admin: PlatformStaffProfile };
 
-/**
- * Sign-in for the platform console. Every staff member has their own
- * account and must use an authenticator app; there is no shared login.
- *
- *   password -> (first time: set up the app) -> 6-digit code
- *            -> (assigned password: choose your own) -> session
- *
- * The platform owner signs in with the PLATFORM_ADMIN_EMAIL /
- * PLATFORM_ADMIN_PASSWORD credentials from the environment; their staff row
- * is created on the first such sign-in, so the console still works on an
- * empty database and the owner's password can never be lost or reset by
- * someone else.
- */
+/** Platform email sign-in with a required authenticator step. */
 @Injectable()
 export class PlatformAuthService {
   constructor(
     private readonly config: ConfigService,
     private readonly tokens: TokenService,
+    private readonly loginCodes: LoginCodeService,
+    private readonly sessions: LoginSessionService,
     private readonly audit: PlatformAuditService,
     @Inject(DRIZZLE) private readonly db: DrizzleDB,
   ) {}
 
-  async login(
-    dto: PlatformLoginDto,
-    req: Request,
-  ): Promise<PlatformSignInStep> {
-    const email = dto.email.trim().toLowerCase();
-    const ownerEmail = this.config.getOrThrow<string>('platformAdmin.email');
-    let staff: PlatformStaffRow | undefined;
+  async startLogin(email: string) {
+    const eligible =
+      email === this.ownerEmail() || !!(await this.findStaff(email));
+    return this.loginCodes.send('platform', email, eligible);
+  }
 
-    if (email === ownerEmail) {
-      const ok = this.safeEqual(
-        dto.password,
-        this.config.getOrThrow<string>('platformAdmin.password'),
-      );
-      if (ok) staff = await this.ensureOwner(email);
-    } else {
-      const [row] = await this.db
-        .select()
-        .from(platformStaff)
-        .where(eq(platformStaff.email, email))
-        .limit(1);
-      const ok = await bcrypt.compare(
-        dto.password,
-        row?.passwordHash ?? DUMMY_HASH,
-      );
-      if (ok && row?.passwordHash) staff = row;
-    }
+  async login(dto: EmailCodeDto, req: Request): Promise<PlatformSignInStep> {
+    const { email, code } = dto;
+    await this.loginCodes.verify('platform', email, code);
+    const staff =
+      email === this.ownerEmail()
+        ? await this.ensureOwner(email)
+        : await this.findStaff(email);
 
-    if (!staff) {
+    if (
+      !staff ||
+      (staff.roleKey === OWNER_ROLE && email !== this.ownerEmail())
+    ) {
       await this.audit.record({
         actorEmail: email,
         workspace: 'access',
@@ -117,7 +86,9 @@ export class PlatformAuthService {
         statusCode: 401,
         req,
       });
-      throw new UnauthorizedException('Wrong email or password');
+      throw new UnauthorizedException(
+        'This email does not have platform console access',
+      );
     }
     if (staff.status !== 'active') {
       await this.audit.record({
@@ -136,12 +107,8 @@ export class PlatformAuthService {
     if (staff.twoFactorEnabled && staff.twoFactorSecret) {
       return { stage: '2fa', ticket: await this.ticket(staff, '2fa') };
     }
-    // First sign-in (or after a reset): set up the authenticator app now.
+    // Keep the proposed secret in the short-lived ticket until it's proven.
     const secret = authenticator.generateSecret();
-    await this.db
-      .update(platformStaff)
-      .set({ twoFactorSecret: secret, twoFactorEnabled: false })
-      .where(eq(platformStaff.id, staff.id));
     const otpauthUrl = authenticator.keyuri(
       staff.email,
       'Hoomri Console',
@@ -149,7 +116,7 @@ export class PlatformAuthService {
     );
     return {
       stage: 'enroll',
-      ticket: await this.ticket(staff, 'enroll'),
+      ticket: await this.ticket(staff, 'enroll', secret),
       secret,
       otpauthUrl,
       qrDataUrl: await QRCode.toDataURL(otpauthUrl, { margin: 1, width: 220 }),
@@ -163,14 +130,13 @@ export class PlatformAuthService {
     const ticket = await this.tokens.verifyPlatformTicket(dto.ticket);
     if (ticket.stage !== '2fa' && ticket.stage !== 'enroll') {
       throw new UnauthorizedException(
-        'Start again with your email and password',
+        'Request a new email sign-in code to continue',
       );
     }
     const staff = await this.activeStaff(ticket.sub, ticket.sv);
-    if (
-      !staff.twoFactorSecret ||
-      !authenticator.check(dto.code, staff.twoFactorSecret)
-    ) {
+    const secret =
+      ticket.stage === 'enroll' ? ticket.secret : staff.twoFactorSecret;
+    if (!secret || !authenticator.check(dto.code, secret)) {
       await this.audit.record({
         actor: {
           id: staff.id,
@@ -189,73 +155,28 @@ export class PlatformAuthService {
       );
     }
     if (ticket.stage === 'enroll') {
-      await this.db
+      const [enrolled] = await this.db
         .update(platformStaff)
-        .set({ twoFactorEnabled: true })
-        .where(eq(platformStaff.id, staff.id));
+        .set({
+          twoFactorEnabled: true,
+          twoFactorSecret: secret,
+          mustChangePassword: false,
+        })
+        .where(
+          and(
+            eq(platformStaff.id, staff.id),
+            eq(platformStaff.twoFactorEnabled, false),
+            eq(platformStaff.sessionVersion, ticket.sv),
+          ),
+        )
+        .returning();
+      if (!enrolled)
+        throw new UnauthorizedException(
+          'Request a new email sign-in code to continue',
+        );
+      return this.finish(enrolled, req, true);
     }
-    if (staff.mustChangePassword) {
-      return {
-        stage: 'password',
-        ticket: await this.ticket(staff, 'password'),
-      };
-    }
-    return this.finish(staff, req, ticket.stage === 'enroll');
-  }
-
-  async setFirstPassword(
-    dto: PlatformNewPasswordDto,
-    req: Request,
-  ): Promise<PlatformSignInStep> {
-    const ticket = await this.tokens.verifyPlatformTicket(dto.ticket);
-    if (ticket.stage !== 'password') {
-      throw new UnauthorizedException(
-        'Start again with your email and password',
-      );
-    }
-    const staff = await this.activeStaff(ticket.sub, ticket.sv);
-    await this.db
-      .update(platformStaff)
-      .set({
-        passwordHash: await bcrypt.hash(dto.password, BCRYPT_ROUNDS),
-        mustChangePassword: false,
-      })
-      .where(eq(platformStaff.id, staff.id));
-    return this.finish({ ...staff, mustChangePassword: false }, req, false);
-  }
-
-  async changePassword(
-    user: PlatformPrincipal,
-    dto: PlatformChangePasswordDto,
-  ): Promise<{ ok: true }> {
-    if (
-      user.roleKey === OWNER_ROLE &&
-      !(await this.hasStoredPassword(user.id))
-    ) {
-      throw new BadRequestException(
-        "The owner's password is set in the server environment (PLATFORM_ADMIN_PASSWORD).",
-      );
-    }
-    const [row] = await this.db
-      .select()
-      .from(platformStaff)
-      .where(eq(platformStaff.id, user.id))
-      .limit(1);
-    if (
-      !row?.passwordHash ||
-      !(await bcrypt.compare(dto.currentPassword, row.passwordHash))
-    ) {
-      throw new BadRequestException('Your current password is wrong');
-    }
-    // Other sessions end; the caller gets a fresh token on next sign-in.
-    await this.db
-      .update(platformStaff)
-      .set({
-        passwordHash: await bcrypt.hash(dto.newPassword, BCRYPT_ROUNDS),
-        sessionVersion: sql`${platformStaff.sessionVersion} + 1`,
-      })
-      .where(eq(platformStaff.id, user.id));
-    return { ok: true };
+    return this.finish(staff, req, false);
   }
 
   async profile(id: string): Promise<PlatformStaffProfile> {
@@ -300,8 +221,13 @@ export class PlatformAuthService {
   ): Promise<PlatformSignInStep> {
     await this.db
       .update(platformStaff)
-      .set({ lastLoginAt: new Date() })
-      .where(eq(platformStaff.id, staff.id));
+      .set({ lastLoginAt: new Date(), mustChangePassword: false })
+      .where(
+        and(
+          eq(platformStaff.id, staff.id),
+          eq(platformStaff.sessionVersion, staff.sessionVersion),
+        ),
+      );
     const admin = await this.profile(staff.id);
     await this.audit.record({
       actor: {
@@ -316,7 +242,10 @@ export class PlatformAuthService {
     });
     return {
       stage: 'done',
-      token: await this.tokens.signPlatformToken(staff),
+      token: await this.tokens.signPlatformToken(
+        staff,
+        await this.sessions.create('platform', staff.id),
+      ),
       admin,
     };
   }
@@ -327,9 +256,14 @@ export class PlatformAuthService {
       .from(platformStaff)
       .where(eq(platformStaff.id, id))
       .limit(1);
-    if (!row || row.status !== 'active' || row.sessionVersion !== sv) {
+    if (
+      !row ||
+      row.status !== 'active' ||
+      row.sessionVersion !== sv ||
+      (row.roleKey === OWNER_ROLE && row.email !== this.ownerEmail())
+    ) {
       throw new UnauthorizedException(
-        'Start again with your email and password',
+        'Request a new email sign-in code to continue',
       );
     }
     return row;
@@ -337,67 +271,62 @@ export class PlatformAuthService {
 
   private ticket(
     staff: PlatformStaffRow,
-    stage: '2fa' | 'enroll' | 'password',
-  ): Promise<string> {
+    stage: '2fa' | 'enroll',
+    secret?: string,
+  ) {
     return this.tokens.signPlatformTicket({
       sub: staff.id,
       stage,
       sv: staff.sessionVersion,
+      secret,
     });
   }
 
-  private async hasStoredPassword(id: string): Promise<boolean> {
-    const [row] = await this.db
-      .select({ hash: platformStaff.passwordHash })
-      .from(platformStaff)
-      .where(eq(platformStaff.id, id))
-      .limit(1);
-    return !!row?.hash;
+  private ownerEmail() {
+    return this.config
+      .getOrThrow<string>('platformAdmin.email')
+      .trim()
+      .toLowerCase();
   }
 
-  /** The owner's row, created on their first sign-in. */
-  private async ensureOwner(email: string): Promise<PlatformStaffRow> {
-    const [existing] = await this.db
+  private async findStaff(email: string) {
+    const [row] = await this.db
       .select()
       .from(platformStaff)
       .where(eq(platformStaff.email, email))
       .limit(1);
-    if (existing) {
-      if (
-        existing.roleKey === OWNER_ROLE &&
-        existing.status === 'active' &&
-        !existing.mustChangePassword
-      ) {
-        return existing;
-      }
-      // The env credentials always win: whoever holds them is the owner.
-      const [row] = await this.db
-        .update(platformStaff)
-        .set({
-          roleKey: OWNER_ROLE,
-          status: 'active',
-          mustChangePassword: false,
-          passwordHash: null,
-        })
-        .where(eq(platformStaff.id, existing.id))
-        .returning();
-      return row;
-    }
+    return row;
+  }
+
+  /** Bootstrap the configured owner only after verifying their mailbox. */
+  private async ensureOwner(email: string): Promise<PlatformStaffRow> {
+    const existing = await this.findStaff(email);
+    if (existing?.roleKey === OWNER_ROLE && existing.status === 'active')
+      return existing;
+
+    // The configured owner's email may have been provisioned before the first
+    // boot. Discard authenticator credentials belonging to that earlier role.
     const [row] = await this.db
       .insert(platformStaff)
       .values({
         name: 'Platform owner',
         email,
-        passwordHash: null,
         roleKey: OWNER_ROLE,
         mustChangePassword: false,
       })
+      .onConflictDoUpdate({
+        target: platformStaff.email,
+        set: {
+          roleKey: OWNER_ROLE,
+          status: 'active',
+          mustChangePassword: false,
+          twoFactorEnabled: false,
+          twoFactorSecret: null,
+          sessionVersion: sql`${platformStaff.sessionVersion} + 1`,
+        },
+        setWhere: sql`(${platformStaff.roleKey} <> ${OWNER_ROLE} OR ${platformStaff.status} <> 'active')`,
+      })
       .returning();
-    return row;
-  }
-
-  private safeEqual(a: string, b: string): boolean {
-    const digest = (s: string) => createHash('sha256').update(s).digest();
-    return timingSafeEqual(digest(a), digest(b));
+    return row ?? (await this.findStaff(email))!;
   }
 }

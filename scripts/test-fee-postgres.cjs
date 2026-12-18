@@ -28,10 +28,11 @@ const literal = value => "'" + value.replaceAll("'", "''") + "'";
     client = postgres({ host: '127.0.0.1', port, database: 'postgres', username: 'fee_test', max: 5, onnotice: () => {} });
     const enums = new Set();
     const excluded = new Set(['platform_fee_bp', 'dues_paid_at', 'suspended_for', 'dues_over_since', 'dues_deducted_cents', 'reseller_margin_cents:SETTLEMENT', 'processing_shortfall_cents', 'paid_with_period']);
-    for (const key of ['shops', 'orders', 'paymentMethods', 'paymentTransactions', 'settlements', 'paymentLinks', 'tradeDisputes']) {
+    for (const key of ['shops', 'orders', 'paymentMethods', 'paymentTransactions', 'settlements', 'deletedShopSettlements', 'paymentLinks', 'tradeDisputes']) {
       const config = getTableConfig(schema[key]);
       const columns = [];
       for (const col of config.columns) {
+        if (['courier_collectable_cents', 'courier_delivery_fee_pending'].includes(col.name) || (['settlements', 'deleted_shop_settlements'].includes(config.name) && ['courier_delivery_fee_cents', 'courier_charges'].includes(col.name))) continue;
         if (excluded.has(col.name) || (config.name === 'settlements' && col.name === 'reseller_margin_cents')) continue;
         const type = col.getSQLType();
         const enumColumn = col.baseColumn ?? col;
@@ -50,7 +51,7 @@ const literal = value => "'" + value.replaceAll("'", "''") + "'";
     await client`INSERT INTO shops (id,name,handle,currency,business_type) VALUES (${supplier},'Supplier','supplier','BDT','wholesale'),(${retail},'Retail','retail','BDT','retail')`;
     await client`INSERT INTO payment_methods(code,title,kind,gateway,fee_bp,enabled) VALUES ('cod','Cash','cod','none',0,true),('card','Card','card','sslcommerz',350,true)`;
     await client`INSERT INTO orders(shop_id,reference,total_cents) VALUES (${retail},'#old-free',100000)`;
-    for (const migration of ['0115_service_fee.sql','0116_settlement_dues_deduction.sql','0117_trade_fee_policy.sql']) {
+    for (const migration of ['0115_service_fee.sql','0116_settlement_dues_deduction.sql','0117_trade_fee_policy.sql','0122_courier_settlement_charges.sql']) {
       await client.unsafe(await fs.readFile(path.join(process.cwd(),'src/database/migrations',migration),'utf8'));
       if (migration === '0116_settlement_dues_deduction.sql') await client`INSERT INTO orders(shop_id,reference,total_cents) VALUES (${supplier},'#old-trade',100000)`;
     }
@@ -94,7 +95,40 @@ const literal = value => "'" + value.replaceAll("'", "''") + "'";
     await svc.decide(supplier,'2026-12',false);
     assert.equal((await client`SELECT count(*)::integer AS n FROM settlements`)[0].n,0);
     assert.equal((await client`SELECT count(*)::integer AS n FROM service_fee_payments`)[0].n,0);
-    console.log('PASS: migrations 0115–0117, legacy free order, 4.5% gateway rate, real PostgreSQL payout/offset writes, repeated and concurrent confirmations, grouped undo, fee-free reseller release and rollback.');
+    // Courier COD is platform-held: processing and latest delivery costs are deducted once.
+    const courierShop = '00000000-0000-4000-8000-000000000003';
+    await client`INSERT INTO shops (id,name,handle,currency,business_type) VALUES (${courierShop},'Courier seller','courier-seller','BDT','wholesale')`;
+    await client`INSERT INTO orders(shop_id,reference,customer_name,total_cents,advance_cents,reseller_margin_cents,payment_method,pay,status,placed_at,delivered_at,delivery_mode,platform_fee_bp,courier_provider,courier_consignment_id,courier_collected_cents,courier_collectable_cents,courier_delivery_fee_cents)
+      VALUES (${courierShop},'#courier','Buyer',1000000,0,0,'cod','Paid','Delivered','2026-11-20','2026-11-20','carrybee',0,'carrybee','CB-123',1000000,1000000,8000),
+      (${courierShop},'#own-courier','Buyer',500000,0,0,'cod','Paid','Delivered','2026-11-20','2026-11-20','manual',0,null,null,null,null,null)`;
+    const courierSvc = new SettlementsService(db, { requireById: async () => ({ id:courierShop,name:'Courier seller',handle:'courier-seller',currency:'BDT' }) }, { byCode: async () => methods }, feeService);
+    let courierRow = (await courierSvc.forPlatform('2026-12')).rows.find(r=>r.shopId===courierShop);
+    assert.equal(courierRow.payout,9470);
+    assert.equal(courierRow.cod,5000);
+    assert.equal(courierRow.fees,450);
+    assert.equal(courierRow.courierDeliveryFee,80);
+    await client`UPDATE orders SET courier_delivery_fee_cents=12000 WHERE reference='#courier'`;
+    await client`UPDATE orders SET courier_delivery_fee_pending=true WHERE reference='#courier'`;
+    await assert.rejects(courierSvc.decide(courierShop,'2026-12',true,'BANK-COURIER',proof),/charges are still pending/);
+    await client`UPDATE orders SET courier_delivery_fee_pending=false WHERE reference='#courier'`;
+    courierRow=await courierSvc.decide(courierShop,'2026-12',true,'BANK-COURIER',proof);
+    assert.equal(courierRow.transfer,9430);
+    assert.equal(courierRow.receipts[0].breakdown.courierDeliveryFee,120);
+    assert.equal(courierRow.receipts[0].breakdown.fees,450);
+    assert.equal((await client`SELECT count(*)::integer AS n FROM service_fee_payments WHERE shop_id=${courierShop}`)[0].n,0);
+    await client`UPDATE orders SET courier_delivery_fee_cents=15000 WHERE reference='#courier'`;
+    courierRow=(await courierSvc.forPlatform('2026-12')).rows.find(r=>r.shopId===courierShop);
+    assert.equal(courierRow.transfer,9430);
+    assert.equal(courierRow.courierDeliveryFee,120);
+    assert.equal(courierRow.courierCharges[0].deliveryFee,120);
+    await courierSvc.decide(courierShop,'2026-12',true,undefined,proof);
+    assert.equal((await client`SELECT proofs FROM settlements WHERE shop_id=${courierShop}`)[0].proofs.length,1);
+    await courierSvc.decide(courierShop,'2026-12',false);
+    courierRow=(await courierSvc.forPlatform('2026-12')).rows.find(r=>r.shopId===courierShop);
+    assert.equal(courierRow.payout,9400);
+    // Migration is repeatable and leaves paid history untouched.
+    await client.unsafe(await fs.readFile(path.join(process.cwd(),'src/database/migrations/0122_courier_settlement_charges.sql'),'utf8'));
+    console.log('PASS: migrations 0115–0117 and 0122, real PostgreSQL payouts, fee offsets, concurrent confirmation, undo, latest courier deductions, own-courier B2B exemption, immutable history and receipt breakdowns.');
   } finally {
     if (client) await client.end();
     if (started) execFileSync(path.join(bin,'pg_ctl'),['-D',dir,'-m','fast','-w','stop'],{stdio:'ignore'});

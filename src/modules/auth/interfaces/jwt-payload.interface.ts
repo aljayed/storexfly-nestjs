@@ -13,6 +13,8 @@ export interface SellerJwtPayload {
   name: string;
   isAdmin: boolean;
   typ: 'seller';
+  sid?: string;
+  exp?: number;
   scp?: SessionScope;
 }
 
@@ -25,6 +27,9 @@ export interface AdminJwtPayload {
   shopId: string;
   twoFactorVerified: boolean;
   typ: 'admin';
+  sid?: string;
+  exp?: number;
+  accountId?: string;
 }
 
 /**
@@ -36,18 +41,16 @@ export interface PlatformJwtPayload {
   sub: string;
   email: string;
   typ: 'platform';
+  sid?: string;
   sv: number;
 }
 
-/**
- * Short-lived ticket between the platform sign-in stages: password checked,
- * now waiting for the authenticator code (`2fa`), a first authenticator
- * set-up (`enroll`), or a replacement for an assigned password (`password`).
- */
+/** Short-lived ticket after email verification, pending an authenticator code. */
 export interface PlatformTicketPayload {
   sub: string;
   typ: 'platform-ticket';
-  stage: '2fa' | 'enroll' | 'password';
+  stage: '2fa' | 'enroll';
+  secret?: string;
   sv: number;
 }
 
@@ -59,15 +62,9 @@ export interface TwoFactorTicketPayload {
   typ: 'admin-2fa-ticket';
 }
 
-/**
- * A Google sign-in for someone with no account here yet. It carries what
- * Google vouched for, so the account can be made once the person agrees to
- * the policies back in the storefront - and nothing else: it is never a
- * session, and it cannot sign anyone in to an account that already exists.
- */
-export interface GoogleSignupTicketPayload {
-  gid: string; // Google account id
-  email: string;
-  name: string;
-  typ: 'google-signup';
+
+/** Validated session claims that can be redeemed once on the shop console. */
+export interface SessionTransferClaims {
+  seller?: SellerJwtPayload;
+  admin?: AdminJwtPayload;
 }

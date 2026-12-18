@@ -120,8 +120,8 @@ export class StaffController {
   @Throttle({ default: { limit: 10, ttl: 60_000 } })
   @Post('staff/invites/:token/accept')
   @HttpCode(HttpStatus.OK)
-  @ApiOperation({ summary: 'Accept an invite → console account + admin JWT' })
+  @ApiOperation({ summary: 'Accept an invite and grant shop access' })
   accept(@Param('token') token: string, @Body() dto: AcceptInviteDto) {
-    return this.staff.accept(token, dto.name, dto.password);
+    return this.staff.accept(token, dto.name);
   }
 }

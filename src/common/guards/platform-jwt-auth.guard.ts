@@ -92,7 +92,8 @@ export class PlatformJwtAuthGuard extends AuthGuard('platform-jwt') {
   }
 
   handleRequest<T = PlatformPrincipal>(err: unknown, user: unknown): T {
-    if (err || !user) {
+    if (err) throw err;
+    if (!user) {
       throw new UnauthorizedException('Sign in to the platform console');
     }
     return user as T;

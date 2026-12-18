@@ -834,6 +834,20 @@
       "when": 1796169600000,
       "tag": "0121_product_codes",
       "breakpoints": true
+    },
+    {
+      "idx": 122,
+      "version": "7",
+      "when": 1796256000000,
+      "tag": "0122_courier_settlement_charges",
+      "breakpoints": true
+    },
+    {
+      "idx": 123,
+      "version": "7",
+      "when": 1796342400000,
+      "tag": "0123_email_login",
+      "breakpoints": true
     }
   ]
 }

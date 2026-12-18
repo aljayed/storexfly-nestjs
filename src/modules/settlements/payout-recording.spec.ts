@@ -203,6 +203,52 @@ describe('recording combined transfers', () => {
       h.paidRows.reduce((sum, p) => sum + (p.proofs?.length ?? 0), 0),
     ).toBe(2);
   });
+  it('freezes courier charges and receipt breakdowns, even when the courier updates them later', async () => {
+    const h = harness();
+    const parcel = Object.assign(h.delivered('parcel', '2026-11-20', 400_000, 'cod', 450), {
+      courierProvider: 'carrybee', courierConsignmentId: 'CB-123', courierCollectedCents: 400_000,
+      courierCollectableCents: 400_000, courierDeliveryFeeCents: 8000,
+    });
+    h.orderRows.splice(0, h.orderRows.length, parcel);
+    const row = await h.service.decide('s', '2026-12', true, 'BANK-123', proof);
+    expect(row).toMatchObject({ online: 4000, fees: 180, courierDeliveryFee: 80, payout: 3740, transfer: 3740 });
+    expect(row.receipts?.[0]).toMatchObject({ payout: 3740, breakdown: {
+      collected: 4000, fees: 180, courierDeliveryFee: 80, duesDeducted: 0,
+    } });
+    expect(h.payments).toHaveLength(0);
+    parcel.courierDeliveryFeeCents = 12000;
+    const history = await (h.service as any).platformRow(shop, '2026-12');
+    expect(history).toMatchObject({ courierDeliveryFee: 80, transfer: 3740 });
+    expect(history.receipts[0].breakdown.courierDeliveryFee).toBe(80);
+    await h.service.decide('s', '2026-12', true, undefined, proof);
+    expect(h.paidRows[0].proofs).toHaveLength(1);
+  });
+  it('blocks recording a payout while courier delivery charges are unknown', async () => {
+    const h = harness();
+    h.orderRows.splice(0, h.orderRows.length, Object.assign(h.delivered('parcel', '2026-11-20', 400_000, 'cod'), {
+      courierProvider: 'carrybee', courierConsignmentId: 'CB-123', courierCollectedCents: 400_000,
+      courierDeliveryFeeCents: null,
+    }));
+    await expect(h.service.decide('s', '2026-12', true, undefined, proof)).rejects.toThrow('charges are still pending');
+    Object.assign(h.orderRows[0], { courierDeliveryFeeCents: 8000, courierDeliveryFeePending: true });
+    await expect(h.service.decide('s', '2026-12', true, undefined, proof)).rejects.toThrow('charges are still pending');
+    expect(h.paidRows).toHaveLength(0);
+  });
+  it('keeps the first receipt breakdown frozen when another transfer joins the same cycle', async () => {
+    const h = harness();
+    const parcel = (id: string, deliveryFee: number) => Object.assign(h.delivered(id, '2026-11-20', 400_000, 'cod'), {
+      courierProvider: 'carrybee', courierConsignmentId: id, courierCollectedCents: 400_000,
+      courierDeliveryFeeCents: deliveryFee,
+    });
+    h.orderRows.splice(0, h.orderRows.length, parcel('CB-1', 8000));
+    await h.service.decide('s', '2026-12', true, undefined, proof);
+    h.orderRows.push(parcel('CB-2', 12000));
+    const row = await h.service.decide('s', '2026-12', true, undefined, proof);
+    expect(row.receipts?.map(r => r.payout)).toEqual([3740, 3700]);
+    expect(row.receipts?.map(r => r.breakdown?.courierDeliveryFee)).toEqual([80, 120]);
+    expect(row.courierDeliveryFee).toBe(200);
+    expect(row.transfer).toBe(7440);
+  });
   it('undoes every carried cycle and its matching offset atomically', async () => {
     const h = harness();
     await h.service.decide('s', '2026-12', true, undefined, proof);

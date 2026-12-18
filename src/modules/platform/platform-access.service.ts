@@ -6,8 +6,8 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import * as bcrypt from 'bcryptjs';
-import { randomInt } from 'crypto';
+import { randomInt } from 'node:crypto';
+
 import { asc, count, eq, sql } from 'drizzle-orm';
 import {
   hasGrant,
@@ -21,7 +21,6 @@ import { DRIZZLE } from '../../database/database.constants';
 import type { DrizzleDB } from '../../database/drizzle.types';
 import { platformRoles, platformStaff } from '../../database/schema';
 import { isUniqueViolation } from '../../common/utils/postgres-error.util';
-import { BCRYPT_ROUNDS } from './platform-auth.service';
 import type {
   CreatePlatformRoleDto,
   CreatePlatformStaffDto,
@@ -29,21 +28,12 @@ import type {
   UpdatePlatformStaffDto,
 } from './dto/platform-access.dto';
 
-// No 0/O, 1/l/I - the password is read off a screen and typed once.
-const ALPHABET = 'abcdefghijkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-
-function tempPassword(): string {
-  let out = '';
-  for (let i = 0; i < 14; i++) out += ALPHABET[randomInt(ALPHABET.length)];
-  return out;
-}
-
 /**
  * Team and access: staff accounts and the roles they hold. Two rules keep it
  * safe as the team grows:
  *  - nobody can hand out access they do not hold themselves (the owner can);
  *  - the owner's account and role are untouchable from the console - the owner
- *    is whoever holds the server's PLATFORM_ADMIN_* credentials.
+ *    is the configured PLATFORM_ADMIN_EMAIL identity.
  */
 @Injectable()
 export class PlatformAccessService {
@@ -59,7 +49,6 @@ export class PlatformAccessService {
         roleName: platformRoles.name,
         status: platformStaff.status,
         twoFactorEnabled: platformStaff.twoFactorEnabled,
-        mustChangePassword: platformStaff.mustChangePassword,
         lastLoginAt: platformStaff.lastLoginAt,
         createdAt: platformStaff.createdAt,
       })
@@ -70,7 +59,6 @@ export class PlatformAccessService {
 
   async createStaff(actor: PlatformPrincipal, dto: CreatePlatformStaffDto) {
     await this.assertAssignable(actor, dto.roleKey);
-    const password = tempPassword();
     try {
       const [row] = await this.db
         .insert(platformStaff)
@@ -78,12 +66,11 @@ export class PlatformAccessService {
           name: dto.name.trim(),
           email: dto.email.trim().toLowerCase(),
           roleKey: dto.roleKey,
-          passwordHash: await bcrypt.hash(password, BCRYPT_ROUNDS),
-          mustChangePassword: true,
+          mustChangePassword: false,
           createdBy: actor.id,
         })
         .returning({ id: platformStaff.id, email: platformStaff.email });
-      return { id: row.id, email: row.email, temporaryPassword: password };
+      return row;
     } catch (err) {
       if (isUniqueViolation(err)) {
         throw new ConflictException(
@@ -123,20 +110,6 @@ export class PlatformAccessService {
       })
       .where(eq(platformStaff.id, id));
     return { ok: true };
-  }
-
-  async resetPassword(actor: PlatformPrincipal, id: string) {
-    await this.editableStaff(actor, id);
-    const password = tempPassword();
-    await this.db
-      .update(platformStaff)
-      .set({
-        passwordHash: await bcrypt.hash(password, BCRYPT_ROUNDS),
-        mustChangePassword: true,
-        sessionVersion: sql`${platformStaff.sessionVersion} + 1`,
-      })
-      .where(eq(platformStaff.id, id));
-    return { temporaryPassword: password };
   }
 
   async resetTwoFactor(actor: PlatformPrincipal, id: string) {

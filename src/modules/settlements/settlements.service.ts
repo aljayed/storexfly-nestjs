@@ -20,6 +20,8 @@ import {
   sql,
   type SQL,
 } from 'drizzle-orm';
+import { platformCourierMoney } from '../../common/utils/courier-settlement.util';
+import type { CourierSettlementOrder } from '../../common/utils/courier-settlement.util';
 import { centsToDollars } from '../../common/utils/money.util';
 import { DRIZZLE } from '../../database/database.constants';
 import type { DrizzleDB } from '../../database/drizzle.types';
@@ -51,6 +53,7 @@ import {
 } from './settlement.constants';
 import {
   addOrder,
+  addOrderForSettlement,
   classify,
   currentPeriod,
   emptyBuckets,
@@ -80,62 +83,7 @@ import type {
   PlatformSettlementTotalResponse,
 } from './dto/platform-settlement.response';
 
-/** Split protected COD into the platform-held advance and door-collected
- * balance. Keeping both buckets makes sales totals reconcile without ever
- * paying the seller the COD portion from platform funds. */
-export function addOrderForSettlement(
-  bucket: Buckets,
-  order: {
-    paymentMethod: string | null;
-    totalCents: number;
-    advanceCents: number;
-    pay: string;
-    shopId?: string;
-    resellerShopId?: string | null;
-    resellerMarginCents?: number;
-  },
-  beneficiaryShopId?: string,
-  catalog?: MethodCatalog,
-): void {
-  if (order.resellerShopId) {
-    if (beneficiaryShopId === order.resellerShopId) {
-      addOrder(
-        bucket,
-        RESELLER_ONLINE_MARGIN.code,
-        order.resellerMarginCents ?? 0,
-        1,
-      );
-    } else {
-      // The wholesaler carries processing on the entire online receipt.
-      // The reseller receives their full margin without a second fee.
-      addOrder(bucket, order.paymentMethod, order.totalCents, 1);
-      if (
-        order.paymentMethod &&
-        catalog?.get(order.paymentMethod)?.gateway !== 'none' &&
-        catalog?.has(order.paymentMethod)
-      ) {
-        bucket.resellerMarginCents += order.resellerMarginCents ?? 0;
-        const processing = feeCents(
-          order.totalCents,
-          catalog.get(order.paymentMethod)!.feeBp,
-        );
-        bucket.processingShortfallCents += Math.max(
-          0,
-          processing - (order.totalCents - (order.resellerMarginCents ?? 0)),
-        );
-      }
-    }
-    return;
-  }
-  if (order.advanceCents > 0) {
-    addOrder(bucket, order.paymentMethod, order.advanceCents, 1);
-    if (order.pay === 'Paid') {
-      addOrder(bucket, 'cod', order.totalCents - order.advanceCents, 0);
-    }
-    return;
-  }
-  addOrder(bucket, order.paymentMethod, order.totalCents, 1);
-}
+export { addOrderForSettlement } from './settlement-core';
 
 /**
  * How a reseller's margin on one order is paid out, and when - or null when
@@ -159,19 +107,20 @@ export function resellerMarginPayout(
     deliveredAt: Date | null;
     handedOverAt: Date | null;
     deliveryMode: 'manual' | 'carrybee' | null;
-  },
+  } & Partial<CourierSettlementOrder>,
   catalog: MethodCatalog,
 ): { method: string; cents: number; at: Date } | null {
   if (!order.resellerShopId || !order.resellerMarginCents) return null;
   const method = order.paymentMethod
     ? catalog.get(order.paymentMethod)
     : undefined;
-  if (method && method.gateway !== 'none') {
+  const courier = platformCourierMoney({ ...order, totalCents: order.totalCents ?? 0, advanceCents: order.advanceCents ?? 0 }, catalog);
+  if ((method && method.gateway !== 'none') || (courier && courier.cashCents > 0)) {
     const at = settledOnOf(order);
     return at
       ? {
           method: RESELLER_ONLINE_MARGIN.code,
-          cents: order.resellerMarginCents,
+          cents: courier ? courier.marginCents : order.resellerMarginCents,
           at,
         }
       : null;
@@ -186,7 +135,7 @@ export function resellerMarginPayout(
 }
 
 /** The columns `shareOf` reads off an order. */
-interface SettledOrder {
+interface SettledOrder extends CourierSettlementOrder {
   shopId: string;
   paymentMethod: string | null;
   totalCents: number;
@@ -435,6 +384,8 @@ export class SettlementsService {
           isNull(orders.exchangedFromOrderId),
         ),
         columns: {
+          id: true, reference: true, courierProvider: true, courierConsignmentId: true,
+          courierCollectedCents: true, courierCollectableCents: true, courierDeliveryFeeCents: true, courierDeliveryFeePending: true,
           shopId: true,
           resellerShopId: true,
           resellerMarginCents: true,
@@ -502,6 +453,8 @@ export class SettlementsService {
           isNull(orders.exchangedFromOrderId),
         ),
         columns: {
+          id: true, reference: true, courierProvider: true, courierConsignmentId: true,
+          courierCollectedCents: true, courierCollectableCents: true, courierDeliveryFeeCents: true, courierDeliveryFeePending: true,
           shopId: true,
           paymentMethod: true,
           resellerShopId: true,
@@ -754,6 +707,10 @@ export class SettlementsService {
         paidByPeriod,
         catalog,
       ).periods.filter((c) => c.period < period);
+      if ((core.pendingCourierCharges ?? 0) > 0 || carried.some(c =>
+          (byPeriod.get(c.period)?.pendingCourierCharges ?? 0) > 0)) {
+        throw new BadRequestException('Courier delivery charges are still pending. Refresh the affected parcels before recording this payout.');
+      }
       const outstanding = await serviceFeeBalanceCents(db, shopId);
       const plan = planPayout({
         payoutCents: payout,
@@ -802,8 +759,9 @@ export class SettlementsService {
         });
       }
       for (const c of plan.carried) {
+        const carriedCore = classify(byPeriod.get(c.period)!, catalog);
         const snapshot = snapshotOf(
-          classify(byPeriod.get(c.period)!, catalog),
+          carriedCore,
           catalog,
         );
         await tx
@@ -817,7 +775,7 @@ export class SettlementsService {
             note: cleanNote,
             proofs:
               stamp && c.transferCents > 0
-                ? [{ ...stamp, payoutCents: c.transferCents }]
+                ? [{ ...stamp, payoutCents: c.transferCents, breakdown: transferBreakdown(carriedCore, undefined, c.duesCents) }]
                 : null,
             paidAt: at,
           })
@@ -833,7 +791,8 @@ export class SettlementsService {
         proofs: [
           ...(existing?.proofs ?? []),
           ...(stamp && plan.currentTransferCents > 0
-            ? [{ ...stamp, payoutCents: plan.currentTransferCents }]
+            ? [{ ...stamp, payoutCents: plan.currentTransferCents,
+                breakdown: transferBreakdown(core, existing, plan.currentDuesCents - (existing?.duesDeductedCents ?? 0)) }]
             : []),
         ] satisfies SettlementProof[],
         paidAt: at,
@@ -1081,6 +1040,11 @@ export class SettlementsService {
         fee: centsToDollars(m.feeCents),
       })),
       fees: centsToDollars(totalFeeCents(core)),
+      courierDeliveryFee: centsToDollars(core.courierDeliveryFeeCents ?? 0),
+      courierCharges: (core.courierCharges ?? []).map(c => ({ orderId: c.orderId, reference: c.reference,
+        consignmentId: c.consignmentId, deliveryFee: centsToDollars(c.deliveryFeeCents) })),
+      pendingCourierCharges: core.pendingCourierCharges ?? 0,
+      chargesItemized: paid ? paid.courierCharges != null : true,
       resellerMargin: centsToDollars(core.resellerMarginCents ?? 0),
       processingShortfall: centsToDollars(core.processingShortfallCents ?? 0),
       payout: centsToDollars(payout),
@@ -1124,6 +1088,7 @@ function pickProof(
     at: proof.at,
     payout: centsToDollars(proof.payoutCents),
     mime: mimeOfDataUrl(proof.data),
+    breakdown: receiptBreakdown(proof),
     data: proof.data,
   };
 }
@@ -1138,6 +1103,7 @@ function receiptsOf(
     at: p.at,
     payout: centsToDollars(p.payoutCents),
     mime: mimeOfDataUrl(p.data),
+    breakdown: receiptBreakdown(p),
   }));
 }
 
@@ -1162,6 +1128,9 @@ function deletedResponse(
     ordersCount: row.ordersCount,
     total: centsToDollars(row.totalCents),
     fees: centsToDollars(row.feeCents),
+    courierDeliveryFee: centsToDollars(row.courierDeliveryFeeCents ?? 0),
+    courierCharges: (row.courierCharges ?? []).map(c => ({ orderId: c.orderId, reference: c.reference,
+      consignmentId: c.consignmentId, deliveryFee: centsToDollars(c.deliveryFeeCents) })),
     payout: centsToDollars(row.payoutCents),
     methods: row.breakdown?.map((m) => ({
       code: m.code,
@@ -1199,6 +1168,8 @@ function snapshotOf(core: MonthCore, catalog: MethodCatalog) {
     cardCents: kindCents('card'),
     otherCents: core.otherCents,
     feeCents: totalFeeCents(core),
+    courierDeliveryFeeCents: core.courierDeliveryFeeCents ?? 0,
+    courierCharges: core.courierCharges ?? [],
     resellerMarginCents: core.resellerMarginCents ?? 0,
     processingShortfallCents: core.processingShortfallCents ?? 0,
     payoutCents: payoutCents(core),
@@ -1206,6 +1177,29 @@ function snapshotOf(core: MonthCore, catalog: MethodCatalog) {
     cardFeeBp: catalog.get('card')?.feeBp ?? CARD_FEE_BP,
     breakdown: core.online,
   };
+}
+
+/** Each receipt keeps the amounts paid at that moment, even after later payouts. */
+function transferBreakdown(core: MonthCore, previous: SettlementRow | undefined, duesDeductedCents: number) {
+  const before = previous ? snapshotCore(previous) : null;
+  const collected = (c: MonthCore | null) => c?.online.reduce((sum, m) => sum + m.cents, 0) ?? 0;
+  return {
+    collectedCents: collected(core) - collected(before),
+    feeCents: totalFeeCents(core) - (before ? totalFeeCents(before) : 0),
+    courierDeliveryFeeCents: (core.courierDeliveryFeeCents ?? 0) - (before?.courierDeliveryFeeCents ?? 0),
+    resellerMarginCents: core.resellerMarginCents - (before?.resellerMarginCents ?? 0),
+    chargeShortfallCents: core.processingShortfallCents - (before?.processingShortfallCents ?? 0),
+    duesDeductedCents,
+  };
+}
+
+function receiptBreakdown(proof: SettlementProof): SettlementReceiptResponse['breakdown'] {
+  const b = proof.breakdown;
+  return b ? {
+    collected: centsToDollars(b.collectedCents), fees: centsToDollars(b.feeCents),
+    courierDeliveryFee: centsToDollars(b.courierDeliveryFeeCents), resellerMargin: centsToDollars(b.resellerMarginCents),
+    chargeShortfall: centsToDollars(b.chargeShortfallCents), duesDeducted: centsToDollars(b.duesDeductedCents),
+  } : undefined;
 }
 
 function taka(cents: number): string {

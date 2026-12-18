@@ -22,7 +22,7 @@ export const adminUsers = pgTable(
     id: uuid('id').primaryKey().defaultRandom(),
     name: varchar('name', { length: 160 }).notNull(),
     email: varchar('email', { length: 320 }).notNull(),
-    passwordHash: text('password_hash').notNull(),
+    passwordHash: text('password_hash'),
     role: adminRoleEnum('role').notNull().default('staff'),
     shopId: uuid('shop_id')
       .notNull()

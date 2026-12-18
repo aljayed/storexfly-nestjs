@@ -15,10 +15,6 @@ export class UserResponse {
   // Shop creation needs both proven - the console reads them off /auth/me.
   @ApiProperty() emailVerified!: boolean;
   @ApiProperty() phoneVerified!: boolean;
-  // Whether a password sign-in exists at all - a Google account has none until
-  // it sets one. Never the hash itself; the profile page only needs to know
-  // whether to offer "set a password" or "change password".
-  @ApiProperty() hasPassword!: boolean;
   /** The account's own username, so the create-shop wizard can offer it as
    *  the storefront handle rather than making the seller retype it. */
   @ApiPropertyOptional({ example: 'rafiq' }) handle?: string;
@@ -34,7 +30,6 @@ export class UserResponse {
       isAdmin: row.isAdmin,
       emailVerified: row.emailVerified,
       phoneVerified: row.phoneVerified,
-      hasPassword: !!row.passwordHash,
       handle: row.handle ?? undefined,
     };
   }

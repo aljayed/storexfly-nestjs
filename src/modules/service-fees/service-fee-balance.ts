@@ -29,6 +29,13 @@ export const FEE_COLUMNS = {
   resellerShopId: true,
   resellerMarginCents: true,
   duesPaidAt: true,
+  pay: true,
+  courierProvider: true,
+  courierConsignmentId: true,
+  courierCollectedCents: true,
+  courierCollectableCents: true,
+  courierDeliveryFeeCents: true,
+  courierDeliveryFeePending: true,
 } as const;
 
 /**
@@ -44,9 +51,11 @@ export function owingOrders() {
   return and(
     inArray(orders.status, ['Delivered', 'Exchanged']),
     eq(orders.pay, 'Paid'),
-    isNotNull(orders.paymentMethod),
+    or(isNotNull(orders.paymentMethod),
+      and(eq(orders.courierProvider, 'carrybee'), isNotNull(orders.courierConsignmentId))),
     isNull(orders.exchangedFromOrderId),
-    or(gt(orders.platformFeeBp, 0), gt(orders.resellerMarginCents, 0)),
+    or(gt(orders.platformFeeBp, 0), gt(orders.resellerMarginCents, 0),
+      and(eq(orders.courierProvider, 'carrybee'), isNotNull(orders.courierConsignmentId))),
     sql`not exists (select 1 from trade_disputes as dispute where dispute.order_id = ${orders.id} and dispute.status <> 'resolved')`,
   );
 }
@@ -58,7 +67,7 @@ export async function serviceFeeBalanceCents(
 ): Promise<number> {
   const [methods, rows, [paid]] = await Promise.all([
     db
-      .select({ code: paymentMethods.code, gateway: paymentMethods.gateway })
+      .select({ code: paymentMethods.code, gateway: paymentMethods.gateway, kind: paymentMethods.kind })
       .from(paymentMethods),
     db.query.orders.findMany({
       where: and(eq(orders.shopId, shopId), owingOrders()),

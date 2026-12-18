@@ -6,7 +6,7 @@ import type { Transporter } from 'nodemailer';
 /**
  * Thin wrapper around a nodemailer SMTP transport. When SMTP isn't configured
  * (no host/user/pass) the transport is left null and messages are logged in
- * non-production instead of sent - so flows like password reset are testable
+ * non-production instead of sent - so email sign-in is testable
  * without a real gateway. Configure MAIL_* env vars to send for real.
  */
 @Injectable()
@@ -36,6 +36,9 @@ export class MailService implements OnModuleInit {
       host: mail.host,
       port: mail.port,
       secure: mail.secure,
+      connectionTimeout: 10_000,
+      greetingTimeout: 10_000,
+      socketTimeout: 15_000,
       auth: { user: mail.user, pass: mail.pass },
     });
   }

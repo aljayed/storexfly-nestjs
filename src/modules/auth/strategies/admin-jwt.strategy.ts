@@ -1,8 +1,14 @@
-import { Injectable, UnauthorizedException } from '@nestjs/common';
+import { Inject, Injectable, UnauthorizedException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { PassportStrategy } from '@nestjs/passport';
 import { ExtractJwt, Strategy } from 'passport-jwt';
 import type { AdminPrincipal } from '../../../common/types/principal';
+import { eq } from 'drizzle-orm';
+import { DRIZZLE } from '../../../database/database.constants';
+import type { DrizzleDB } from '../../../database/drizzle.types';
+import { shops } from '../../../database/schema';
+import { UsersService } from '../../users/users.service';
+import { LoginSessionService } from '../login-session.service';
 import { AdminUsersService } from '../admin-users.service';
 import type { AdminJwtPayload } from '../interfaces/jwt-payload.interface';
 
@@ -15,6 +21,9 @@ export class AdminJwtStrategy extends PassportStrategy(Strategy, 'admin-jwt') {
   constructor(
     config: ConfigService,
     private readonly adminUsers: AdminUsersService,
+    private readonly sessions: LoginSessionService,
+    private readonly users: UsersService,
+    @Inject(DRIZZLE) private readonly db: DrizzleDB,
   ) {
     super({
       jwtFromRequest: ExtractJwt.fromAuthHeaderAsBearerToken(),
@@ -31,23 +40,35 @@ export class AdminJwtStrategy extends PassportStrategy(Strategy, 'admin-jwt') {
     if (!admin) {
       throw new UnauthorizedException('Admin account no longer exists');
     }
-    // The active shop comes from the token, not the admin row: an owner can
-    // manage several shops and switch between them, each switch minting a
-    // fresh token whose shop ownership was verified at issue time. Fall back
-    // to the admin's home shop for older tokens that predate multi-shop.
     const shopId = payload.shopId ?? admin.shopId;
+    const accountId = payload.accountId;
+    await this.sessions.assertActive(
+      payload.sid,
+      accountId ? 'seller' : 'admin',
+      accountId ?? admin.id,
+    );
+
+    let role = shopId === admin.shopId ? admin.role : payload.role;
+    if (accountId || shopId !== admin.shopId || payload.role === 'owner') {
+      const [shop, owner] = await Promise.all([
+        this.db.query.shops.findFirst({ where: eq(shops.id, shopId) }),
+        accountId
+          ? this.users.findById(accountId)
+          : this.users.findByEmail(admin.email),
+      ]);
+      if (!shop || !owner || shop.ownerId !== owner.id) {
+        throw new UnauthorizedException('Workspace access ended');
+      }
+      role = 'owner';
+    }
+
     return {
       kind: 'admin',
+      sessionId: payload.sid,
       id: admin.id,
       email: admin.email,
       name: admin.name,
-      // For the home shop, the live DB role wins so a role change (or a
-      // pending removal) applies to existing sessions immediately. When the
-      // token is scoped to a *different* shop, the row's role is meaningless
-      // there - trust the claim, which was set after verifying the seller
-      // owns that shop (an invited staffer of shop A stays 'owner' on their
-      // own shop B, and vice versa).
-      role: shopId === admin.shopId ? admin.role : payload.role,
+      role,
       shopId,
       twoFactorVerified: payload.twoFactorVerified === true,
     };

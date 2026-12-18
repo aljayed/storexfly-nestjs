@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   ConflictException,
   HttpStatus,
   Logger,
@@ -9,7 +10,6 @@ import {
   UnauthorizedException,
 } from '@nestjs/common';
 import { and, desc, eq, isNull } from 'drizzle-orm';
-import * as bcrypt from 'bcryptjs';
 import { DRIZZLE } from '../../database/database.constants';
 import type { DrizzleDB } from '../../database/drizzle.types';
 import {
@@ -24,7 +24,6 @@ import {
 } from '../../database/schema';
 import { centsToDollars } from '../../common/utils/money.util';
 import { ordersOwnedBy } from '../../common/utils/order-owner.util';
-import { generatePublicId } from '../../common/utils/public-id.util';
 import {
   formatDay,
   handleChangeAllowance,
@@ -32,20 +31,12 @@ import {
 } from '../../common/utils/identity-change.util';
 import { productLines } from '../../common/utils/order-line.util';
 import { BlockedWordsService } from '../blocked-words/blocked-words.service';
-import { RiskService } from '../risk/risk.service';
 import {
   checkHandleShape,
   normalizeHandle,
   type HandleRejection,
 } from './handle.util';
 import { EmailOtpService } from '../auth/email-otp.service';
-import { SessionScopeService } from '../auth/session-scope.service';
-import { TokenService } from '../auth/token.service';
-import {
-  BuyerAuthResponse,
-  BuyerLoginDto,
-  BuyerRegisterDto,
-} from './dto/buyer-auth.dto';
 import type { ClaimOrderDto } from './dto/claim-order.dto';
 import type {
   BuyerOverview,
@@ -53,9 +44,6 @@ import type {
   UpdateBuyerProfileDto,
 } from './dto/buyer-overview.dto';
 
-// Same cost as the seller sign-up path (auth.service): both write password
-// hashes to the one `users` table, so they must not disagree on strength.
-const BCRYPT_ROUNDS = 12;
 const EMAIL_VERIFY_OTP_SCOPE = 'buyer-email-verify';
 
 /** Reduce any BD phone format to the bare 10-digit national number, so numbers
@@ -64,23 +52,14 @@ function normalizePhone(raw: string | null | undefined): string {
   return (raw ?? '').replace(/\D/g, '').replace(/^880/, '').replace(/^0+/, '');
 }
 
-/**
- * Storefront-shopper account flows - register / login / profile - operating on
- * the unified `users` account (buyer & seller are one identity). Accounts made
- * here are ordinary `users` rows: the same email/password works at the seller
- * sign-in, and creating a shop turns the account into a seller. Issues the
- * account session token (`signSellerToken`); there is no separate buyer token.
- */
+/** Shopper profiles and orders for unified Hoomri accounts. */
 @Injectable()
 export class BuyerService {
   private readonly logger = new Logger(BuyerService.name);
   constructor(
     @Inject(DRIZZLE) private readonly db: DrizzleDB,
-    private readonly tokens: TokenService,
     private readonly emailOtp: EmailOtpService,
     private readonly blockedWords: BlockedWordsService,
-    private readonly risk: RiskService,
-    private readonly sessionScope: SessionScopeService,
   ) {}
 
   async findById(id: string): Promise<UserRow | undefined> {
@@ -92,85 +71,6 @@ export class BuyerService {
     return this.db.query.users.findFirst({
       where: eq(users.email, email.trim().toLowerCase()),
     });
-  }
-
-  /** Look up an account by its normalized (national 10-digit) phone number. */
-  private async findByPhone(phone: string): Promise<UserRow | undefined> {
-    const normalized = normalizePhone(phone);
-    if (!normalized) return undefined;
-    return this.db.query.users.findFirst({
-      where: eq(users.phone, normalized),
-    });
-  }
-
-  /** Throws if the name contains a blocked word, or the email/(normalized) phone is already taken. */
-  private async assertAvailable(
-    name: string,
-    email: string,
-    phone: string | null,
-  ): Promise<void> {
-    await this.blockedWords.assertClean(name);
-    if (await this.findByEmail(email)) {
-      throw new ConflictException({
-        code: 'EMAIL_TAKEN',
-        message: 'An account with this email already exists',
-      });
-    }
-    // One account per phone number. Checked before insert so the buyer gets a
-    // clear "this phone already has an account" message (and a sign-in path).
-    if (phone && (await this.findByPhone(phone))) {
-      throw new ConflictException({
-        code: 'PHONE_TAKEN',
-        message: 'This phone number is already associated with another account',
-      });
-    }
-  }
-
-  /**
-   * Instant account creation for shoppers - the "create my account" tick at
-   * checkout and the storefront sign-up modal. Deliberately not OTP-gated: a
-   * shopper should never be made to leave for their inbox mid-purchase, and
-   * the account is not a security boundary on its own. What keeps that safe is
-   * the scope of the session it mints - nothing is verified, so `issue()`
-   * hands back a `storefront` token that cannot touch the seller-side API.
-   */
-  async register(
-    dto: BuyerRegisterDto,
-    ip?: string | null,
-  ): Promise<BuyerAuthResponse> {
-    const phone = dto.phone ? normalizePhone(dto.phone) : null;
-    await this.assertAvailable(dto.name, dto.email, phone);
-
-    /**
-     * Created on the spot, every time - the same deal the seller signup gives.
-     * A shopper mid-purchase is never sent to their inbox for a code, so the
-     * second account from an address is no longer gated on one either. Signups
-     * are still recorded below, so the risk trail survives even though nothing
-     * blocks on it here.
-     */
-    const email = dto.email.trim().toLowerCase();
-
-    const passwordHash = await bcrypt.hash(dto.password, BCRYPT_ROUNDS);
-    const [row] = await this.db
-      .insert(users)
-      .values({
-        publicId: generatePublicId(),
-        name: dto.name,
-        email: dto.email.trim().toLowerCase(),
-        passwordHash,
-        via: 'email',
-        // Seed the saved checkout details captured at inline checkout.
-        phone,
-        addressLine: dto.address || null,
-        addressCity: dto.city || null,
-        addressPincode: dto.pincode || null,
-        geo: dto.geo ?? null,
-      })
-      .returning();
-    void this.risk
-      .record('signup', { ip, email, phone })
-      .catch(() => undefined);
-    return this.issue(row);
   }
 
   /**
@@ -227,40 +127,6 @@ export class BuyerService {
       .set({ userId: accountId })
       .where(and(eq(orders.id, order.id), isNull(orders.userId)));
     return { linked: true };
-  }
-
-  /**
-   * Answers *why* it refused, the same way the seller login does. A shopper
-   * signing in with an address that has no account should be offered one built
-   * from what they already typed, and the storefront can only do that if it is
-   * told which half failed. Naming an unregistered address reveals nothing
-   * `register` doesn't already answer with its EMAIL_TAKEN 409, so the pair of
-   * requests gives away no more than one of them did. A wrong password stays
-   * deliberately vague - that is the answer worth protecting.
-   */
-  async login(dto: BuyerLoginDto): Promise<BuyerAuthResponse> {
-    const row = await this.findByEmail(dto.email);
-    if (!row) {
-      throw new UnauthorizedException({
-        statusCode: HttpStatus.UNAUTHORIZED,
-        error: 'AccountNotFound',
-        message: 'No account uses this email address.',
-      });
-    }
-    if (!row.passwordHash) {
-      // The account exists but was made through Google, so offering to create
-      // one would only 409 and there is no password to check. Point at the
-      // door that actually opens.
-      throw new UnauthorizedException({
-        statusCode: HttpStatus.UNAUTHORIZED,
-        error: 'PasswordNotSet',
-        message: 'This account signs in with Google.',
-      });
-    }
-    if (!(await bcrypt.compare(dto.password, row.passwordHash))) {
-      throw new UnauthorizedException('Invalid email or password');
-    }
-    return this.issue(row);
   }
 
   /**
@@ -343,7 +209,7 @@ export class BuyerService {
       code,
     );
     if (!pending || pending.accountId !== account.id) {
-      throw new UnauthorizedException('Invalid or expired code');
+      throw new BadRequestException('Invalid or expired code');
     }
     const [row] = await this.db
       .update(users)
@@ -703,25 +569,6 @@ export class BuyerService {
     };
   }
 
-  /**
-   * Mint the account session token (same token the seller sign-in issues, at
-   * the scope the account has earned). An account created inline at checkout
-   * has verified nothing, so it gets a `storefront` session: enough to shop,
-   * review and chat, refused on the seller-side API until a contact detail is
-   * proved. See {@link SessionScopeService}.
-   */
-  private async issue(row: UserRow): Promise<BuyerAuthResponse> {
-    const token = await this.tokens.signSellerToken(
-      {
-        sub: row.id,
-        email: row.email ?? undefined,
-        name: row.name,
-        isAdmin: row.isAdmin,
-      },
-      await this.sessionScope.resolve(row),
-    );
-    return BuyerAuthResponse.of(row, token);
-  }
 }
 
 /** "Mango Pickle +2 more" - a compact one-line summary of an order's items. */

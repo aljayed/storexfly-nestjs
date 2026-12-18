@@ -1,5 +1,6 @@
 import { plainToInstance, Transform } from 'class-transformer';
 import {
+  IsEmail,
   IsEnum,
   IsInt,
   IsNotEmpty,
@@ -72,38 +73,12 @@ export class EnvironmentVariables {
   ADMIN_2FA_TICKET_EXPIRES_IN = '5m';
 
   // ── Platform-admin console (env-based operator identity) ─
-  @IsString()
-  @IsNotEmpty()
+  @IsEmail()
   PLATFORM_ADMIN_EMAIL!: string;
 
   @IsString()
   @IsNotEmpty()
-  PLATFORM_ADMIN_PASSWORD!: string;
-
-  @IsString()
-  @IsNotEmpty()
   PLATFORM_JWT_SECRET!: string;
-
-  @IsString()
-  @IsOptional()
-  PLATFORM_JWT_EXPIRES_IN = '12h';
-
-  // ── Google OAuth (optional) ───────────────────────────────
-  @IsString()
-  @IsOptional()
-  GOOGLE_CLIENT_ID = '';
-
-  @IsString()
-  @IsOptional()
-  GOOGLE_CLIENT_SECRET = '';
-
-  @IsString()
-  @IsOptional()
-  GOOGLE_CALLBACK_URL = 'http://localhost:3000/api/auth/google/callback';
-
-  @IsString()
-  @IsOptional()
-  OAUTH_SUCCESS_REDIRECT = 'http://localhost:5173/auth/callback';
 
   // ── Outbound email (SMTP, optional) ───────────────────────
   @IsString()
@@ -230,14 +205,6 @@ export function validateEnv(
     if (weak.length > 0) {
       throw new Error(
         `Refusing to start in production with placeholder/short secrets (min 32 chars): ${weak.join(', ')}`,
-      );
-    }
-    if (
-      validated.PLATFORM_ADMIN_PASSWORD === validated.PLATFORM_ADMIN_EMAIL ||
-      validated.PLATFORM_ADMIN_PASSWORD.length < 12
-    ) {
-      throw new Error(
-        'Refusing to start in production: PLATFORM_ADMIN_PASSWORD must be a strong password (min 12 chars, not the email)',
       );
     }
   }

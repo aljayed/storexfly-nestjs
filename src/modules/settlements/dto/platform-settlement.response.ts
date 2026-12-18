@@ -38,6 +38,8 @@ export class DeletedShopSettlementResponse {
   @ApiProperty() ordersCount!: number;
   @ApiProperty() total!: number;
   @ApiProperty() fees!: number;
+  @ApiProperty() courierDeliveryFee!: number;
+  @ApiPropertyOptional() courierCharges?: { orderId?: string; reference?: string; consignmentId: string; deliveryFee: number }[];
   @ApiProperty() payout!: number;
   @ApiPropertyOptional({
     description: 'Per-method breakdown of the online volume',

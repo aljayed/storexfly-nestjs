@@ -9,6 +9,9 @@ export const PLATFORM_CURRENCY = 'BDT';
  * Retail sales carry 4.5%, including processing. Online receipts have it
  * deducted once at settlement; cash/direct retail collections leave a fee
  * balance. Wholesalers and resellers have no platform sales commission.
+ * B2B cash on delivery through the seller's own courier has no Hoomri charge.
+ * COD collected through Hoomri's CarryBee account carries 4.5% processing;
+ * the latest courier delivery charge is deducted separately at payout.
  * Wholesale online receipts carry 4.5% processing on the gross collection,
  * before reseller margin; reseller margins are paid in full, fee-free.
  * Suppliers remit reseller margins they collect in cash. Retail fees and

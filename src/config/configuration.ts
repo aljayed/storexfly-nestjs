@@ -18,7 +18,7 @@ export const appConfig = registerAs('app', () => {
     apiPrefix: process.env.API_PREFIX ?? 'api',
     corsOrigins,
     // Public origin of the Vue app - used to build links emailed to users
-    // (e.g. the password-reset page). Defaults to the first CORS origin.
+    // (e.g. staff invitations). Defaults to the first CORS origin.
     webUrl:
       process.env.PUBLIC_WEB_URL ?? corsOrigins[0] ?? 'http://localhost:5173',
     // Public origin of this API - bKash needs an absolute callback URL that
@@ -43,33 +43,15 @@ export const adminAuthConfig = registerAs('adminAuth', () => ({
   ticketExpiresIn: process.env.ADMIN_2FA_TICKET_EXPIRES_IN ?? '5m',
 }));
 
-// Platform-admin console (hoomri.com/platform-admin). A single operator
-// identity whose credentials come from the environment - no DB row, so the
-// console works even on an empty database. Use a strong unique password and
-// secret in production.
+// The platform owner's email is the bootstrap identity.
 export const platformAdminConfig = registerAs('platformAdmin', () => ({
-  email: (process.env.PLATFORM_ADMIN_EMAIL ?? '').toLowerCase(),
-  password: process.env.PLATFORM_ADMIN_PASSWORD as string,
+  email: (process.env.PLATFORM_ADMIN_EMAIL ?? '').trim().toLowerCase(),
   jwtSecret: process.env.PLATFORM_JWT_SECRET as string,
-  jwtExpiresIn: process.env.PLATFORM_JWT_EXPIRES_IN ?? '12h',
-}));
-
-export const googleConfig = registerAs('google', () => ({
-  clientId: process.env.GOOGLE_CLIENT_ID ?? '',
-  clientSecret: process.env.GOOGLE_CLIENT_SECRET ?? '',
-  callbackUrl:
-    process.env.GOOGLE_CALLBACK_URL ??
-    'http://localhost:3000/api/auth/google/callback',
-  successRedirect:
-    process.env.OAUTH_SUCCESS_REDIRECT ?? 'http://localhost:5173/auth/callback',
-  get enabled() {
-    return Boolean(this.clientId && this.clientSecret);
-  },
 }));
 
 // Outbound email (SMTP via nodemailer). When host/user/pass are unset the
 // MailService falls back to logging the message in non-production, so the
-// password-reset flow is testable without a real mail gateway.
+// email sign-in is testable without a real mail gateway.
 export const mailConfig = registerAs('mail', () => ({
   host: process.env.MAIL_HOST ?? '',
   port: parseInt(process.env.MAIL_PORT ?? '587', 10),
@@ -192,7 +174,6 @@ export const configurations = [
   jwtConfig,
   adminAuthConfig,
   platformAdminConfig,
-  googleConfig,
   mailConfig,
   smsConfig,
   throttleConfig,

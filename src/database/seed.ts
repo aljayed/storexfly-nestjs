@@ -1,5 +1,4 @@
 import 'dotenv/config';
-import * as bcrypt from 'bcryptjs';
 import { eq } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/postgres-js';
 import { authenticator } from 'otplib';
@@ -529,14 +528,12 @@ async function seed(): Promise<void> {
         .onConflictDoNothing({ target: schema.creditPacks.code });
 
       console.log('Creating owner + shop…');
-      const passwordHash = await bcrypt.hash('password123', 12);
       const [owner] = await tx
         .insert(schema.users)
         .values({
           publicId: generatePublicId(),
           name: 'Maya Rahman',
           email: DEMO_OWNER_EMAIL,
-          passwordHash,
           via: 'email',
           emailVerified: true,
         })
@@ -722,11 +719,9 @@ async function seed(): Promise<void> {
 
       console.log('Creating admin account (with 2FA)…');
       const totpSecret = authenticator.generateSecret();
-      const adminPasswordHash = await bcrypt.hash('admin12345', 12);
       await tx.insert(schema.adminUsers).values({
         name: 'Maya Rahman',
         email: DEMO_OWNER_EMAIL,
-        passwordHash: adminPasswordHash,
         role: 'owner',
         shopId: shop.id,
         twoFactorEnabled: true,
@@ -734,11 +729,10 @@ async function seed(): Promise<void> {
       });
 
       console.log('\n✅ Seed complete.\n');
-      console.log(`Seller login:  ${DEMO_OWNER_EMAIL} / password123`);
+      console.log(`Seller login:  ${DEMO_OWNER_EMAIL}`);
       console.log(`Storefront:    GET /api/shops/${DEMO_SHOP_HANDLE}`);
       console.log(`\nAdmin login (workspace = ${DEMO_SHOP_HANDLE}):`);
       console.log(`  email:    ${DEMO_OWNER_EMAIL}`);
-      console.log('  password: admin12345');
       console.log(`  2FA TOTP secret: ${totpSecret}`);
       console.log(
         `  otpauth URL:     ${authenticator.keyuri(DEMO_OWNER_EMAIL, 'Hoomri', totpSecret)}`,

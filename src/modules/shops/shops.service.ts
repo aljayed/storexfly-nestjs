@@ -24,6 +24,7 @@ import {
   sql,
 } from 'drizzle-orm';
 import { BRAND_SWATCHES } from '../../common/constants/brand-swatches';
+import { SHOP_FACE_VERIFICATION_ENABLED } from '../../common/constants/onboarding';
 import { contactComplete } from '../../common/utils/contact-verification.util';
 import {
   centsToDollars,
@@ -52,6 +53,7 @@ import {
 } from '../../database/schema';
 import {
   addOrder,
+  addOrderForSettlement,
   classify,
   emptyBuckets,
   payoutCents,
@@ -127,10 +129,10 @@ export interface ShopEligibility {
    */
   multiShopDisabled: boolean;
   /**
-   * The account has passed the live face check. A shop cannot be opened
-   * without it; the wizard reads this to know whether to open the camera.
+   * The account has passed the live face check, retained for future use.
    */
   faceVerified: boolean;
+  faceVerificationRequired: boolean;
   canCreate: boolean;
 }
 
@@ -245,9 +247,8 @@ export class ShopsService {
     // Both a verified email and a verified phone - an account nobody can be
     // reached on has no business opening a storefront.
     if (!opts.paid) await this.assertContactVerified(ownerId);
-    // And a face that is on no other account: a shop is free, so what is
-    // rationed is shops per person - one.
-    if (!opts.paid) await this.assertFaceVerified(ownerId);
+    // Keep the camera check available for a future onboarding policy.
+    if (!opts.paid && SHOP_FACE_VERIFICATION_ENABLED) await this.assertFaceVerified(ownerId);
     const owned = await this.db.query.shops.findMany({
       where: eq(shops.ownerId, ownerId),
       columns: { id: true, kycStatus: true },
@@ -492,6 +493,7 @@ export class ShopsService {
     });
     return {
       faceVerified: !!owner?.faceVerifiedAt,
+      faceVerificationRequired: SHOP_FACE_VERIFICATION_ENABLED,
       shopCount: owned.length,
       freeTrialAvailable: false,
       hasVerifiedBusiness,
@@ -506,11 +508,8 @@ export class ShopsService {
   }
 
   /**
-   * Shop creation requires both proven ways of reaching the account - a
-   * verified email and a verified phone number. The 403 carries a
-   * machine-readable `error` so the wizard can drop the seller back onto the
-   * verification step (which re-reads /auth/verify/status for the per-field
-   * detail) instead of matching on the message text.
+   * Retained face verification gate. Shop creation skips it while
+   * SHOP_FACE_VERIFICATION_ENABLED is false.
    */
   async assertFaceVerified(ownerId: string): Promise<void> {
     const user = await this.db.query.users.findFirst({
@@ -1199,6 +1198,8 @@ export class ShopsService {
             ordersCount: o.core.ordersCount,
             totalCents: o.core.totalCents,
             feeCents: o.feeCents,
+            courierDeliveryFeeCents: o.core.courierDeliveryFeeCents ?? 0,
+            courierCharges: o.core.courierCharges ?? [],
             payoutCents: o.payoutCents,
             breakdown: o.core.online,
             payoutBank: shop.payoutBank,
@@ -1331,6 +1332,9 @@ export class ShopsService {
           ne(orders.pay, 'Refunded'),
         ),
         columns: {
+          id: true, reference: true, shopId: true, resellerShopId: true, resellerMarginCents: true,
+          courierProvider: true, courierConsignmentId: true, courierCollectedCents: true,
+          courierCollectableCents: true, courierDeliveryFeeCents: true, courierDeliveryFeePending: true,
           totalCents: true,
           paymentMethod: true,
           advanceCents: true,
@@ -1354,14 +1358,7 @@ export class ShopsService {
       if (!arrived) continue;
       const period = periodOf(arrived);
       const b = byPeriod.get(period) ?? emptyBuckets();
-      if (r.advanceCents > 0) {
-        addOrder(b, r.paymentMethod, r.advanceCents, 1);
-        if (r.pay === 'Paid') {
-          addOrder(b, 'cod', r.totalCents - r.advanceCents, 0);
-        }
-      } else {
-        addOrder(b, r.paymentMethod, r.totalCents, 1);
-      }
+      addOrderForSettlement(b, r, shopId, catalog);
       byPeriod.set(period, b);
     }
     for (const link of linkRows) {
@@ -1376,6 +1373,7 @@ export class ShopsService {
     for (const [period, buckets] of byPeriod) {
       if (alreadyPaid.has(period)) continue;
       const core = classify(buckets, catalog);
+      if (core.pendingCourierCharges) throw new BadRequestException('Wait for courier delivery charges before deleting this shop.');
       const payout = payoutCents(core);
       if (payout > 0) {
         owed.push({

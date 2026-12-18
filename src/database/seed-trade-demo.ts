@@ -1,6 +1,4 @@
 import 'dotenv/config';
-import * as bcrypt from 'bcryptjs';
-import { randomBytes } from 'crypto';
 import { and, eq, inArray, like, notLike, or, sql } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/postgres-js';
 import postgres from 'postgres';
@@ -42,7 +40,7 @@ import type { OrderStatus, ProductTag } from './schema/enums';
  *    cleanup refuses to leave a gap that would make the next real order
  *    reuse an existing reference.
  *  - Contacts are unreachable (example.com, the unassigned 010 prefix) and
- *    the partner owner's password is random per run.
+ *    the partner owner is a demo identity.
  */
 
 const TARGET_HANDLE = 'humri';
@@ -774,7 +772,6 @@ async function seed(): Promise<void> {
   if (!url) throw new Error('DATABASE_URL is not set');
   const client = postgres(url, { max: 1 });
   const db = drizzle(client, { schema });
-  let partnerPassword = '';
 
   try {
     await db.transaction(async (tx) => {
@@ -799,10 +796,8 @@ async function seed(): Promise<void> {
       if (remove) return;
 
       console.log('Creating the partner shop and demo buyers…');
-      partnerPassword = randomBytes(12).toString('base64url');
       const mkUser = async (
         u: { email: string; name: string },
-        pass?: string,
       ) =>
         (
           await tx
@@ -812,14 +807,13 @@ async function seed(): Promise<void> {
               name: u.name,
               email: u.email,
               phone: fakePhone(),
-              passwordHash: pass ? await bcrypt.hash(pass, 12) : null,
               via: 'email',
               emailVerified: true,
               phoneVerified: true,
             })
             .returning()
         )[0];
-      const partnerOwner = await mkUser(PARTNER_OWNER, partnerPassword);
+      const partnerOwner = await mkUser(PARTNER_OWNER);
       const buyers = {} as Record<
         keyof typeof BUYERS,
         typeof schema.users.$inferSelect
@@ -1347,10 +1341,6 @@ async function seed(): Promise<void> {
       console.log(`   Partner: https://hoomri.com/shop/${PARTNER_HANDLE}`);
       if (dryRun) throw new DryRun();
     });
-    if (partnerPassword && !remove)
-      console.log(
-        `   Partner login: ${PARTNER_OWNER.email}  ${partnerPassword}`,
-      );
   } catch (e) {
     if (!(e instanceof DryRun)) throw e;
     console.log(

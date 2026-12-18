@@ -20,6 +20,23 @@ export interface SettlementMethodSnapshot {
   feeCents: number;
 }
 
+export interface SettlementCourierCharge {
+  orderId?: string;
+  reference?: string;
+  consignmentId: string;
+  deliveryFeeCents: number;
+}
+
+/** Frozen amounts for this receipt's part of a transfer, all in paisa. */
+export interface SettlementTransferBreakdown {
+  collectedCents: number;
+  feeCents: number;
+  courierDeliveryFeeCents: number;
+  resellerMarginCents: number;
+  chargeShortfallCents: number;
+  duesDeductedCents: number;
+}
+
 /**
  * One receipt for one transfer: the proof an operator uploads when they
  * record a payout, and the only thing the seller has to check the money
@@ -33,6 +50,7 @@ export interface SettlementProof {
   name?: string;
   payoutCents: number;
   at: string;
+  breakdown?: SettlementTransferBreakdown;
 }
 
 /**
@@ -59,6 +77,8 @@ export const settlements = pgTable(
     cardCents: integer('card_cents').notNull(),
     otherCents: integer('other_cents').notNull(),
     feeCents: integer('fee_cents').notNull(),
+    courierDeliveryFeeCents: integer('courier_delivery_fee_cents').notNull().default(0),
+    courierCharges: jsonb('courier_charges').$type<SettlementCourierCharge[]>(),
     resellerMarginCents: integer('reseller_margin_cents').notNull().default(0),
     processingShortfallCents: integer('processing_shortfall_cents')
       .notNull()

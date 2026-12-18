@@ -1,6 +1,7 @@
 import type { CommerceMode } from '../../common/commerce/commerce';
 import { relations } from 'drizzle-orm';
 import {
+  boolean,
   index,
   type AnyPgColumn,
   integer,
@@ -116,6 +117,10 @@ export const orders = pgTable(
     courierDeliveryFeeCents: integer('courier_delivery_fee_cents'),
     courierCodFeeCents: integer('courier_cod_fee_cents'),
     courierCollectedCents: integer('courier_collected_cents'),
+    // Expected cash recorded at booking; distinguishes unpaid COD from an
+    // already-paid direct transfer when a callback omits collected_amount.
+    courierCollectableCents: integer('courier_collectable_cents'),
+    courierDeliveryFeePending: boolean('courier_delivery_fee_pending').notNull().default(false),
     // Why the parcel came back, straight from the courier ('customer refused',
     // …). Set on a return/failed delivery so the seller sees the reason.
     courierFailureReason: varchar('courier_failure_reason', { length: 255 }),

@@ -6,6 +6,7 @@ import type { PlatformPrincipal } from '../../../common/types/principal';
 import { DRIZZLE } from '../../../database/database.constants';
 import type { DrizzleDB } from '../../../database/drizzle.types';
 import type { PlatformJwtPayload } from '../interfaces/jwt-payload.interface';
+import { LoginSessionService } from '../login-session.service';
 import { loadPlatformPrincipal } from '../platform-principal.loader';
 
 /**
@@ -19,8 +20,9 @@ export class PlatformJwtStrategy extends PassportStrategy(
   'platform-jwt',
 ) {
   constructor(
-    config: ConfigService,
+    private readonly config: ConfigService,
     @Inject(DRIZZLE) private readonly db: DrizzleDB,
+    private readonly sessions: LoginSessionService,
   ) {
     super({
       jwtFromRequest: ExtractJwt.fromAuthHeaderAsBearerToken(),
@@ -30,8 +32,13 @@ export class PlatformJwtStrategy extends PassportStrategy(
   }
 
   async validate(payload: PlatformJwtPayload): Promise<PlatformPrincipal> {
-    const principal = await loadPlatformPrincipal(this.db, payload);
+    const principal = await loadPlatformPrincipal(
+      this.db,
+      payload,
+      this.config.getOrThrow<string>('platformAdmin.email'),
+    );
     if (!principal) throw new UnauthorizedException('Session ended');
-    return principal;
+    await this.sessions.assertActive(payload.sid, 'platform', principal.id);
+    return { ...principal, sessionId: payload.sid };
   }
 }

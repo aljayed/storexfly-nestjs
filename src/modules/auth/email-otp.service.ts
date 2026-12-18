@@ -34,8 +34,7 @@ export interface OtpDispatch {
 /**
  * Email OTP for proving an address someone has claimed - a seller's contact
  * details before their first shop, a shopper's profile email, a shop deletion.
- * Signing up never goes through here: an account is created and signed in on
- * the spot, and proof is asked for once, later, where it actually matters.
+ * Login codes have their own database-backed store.
  *
  * Like {@link OtpService} (phone) this is an in-memory reference store - swap
  * for Redis in production so codes survive a restart and scale across

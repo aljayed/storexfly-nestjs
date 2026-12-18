@@ -8,6 +8,7 @@ import {
   emptyBuckets,
   payoutCents,
   snapshotCore,
+  totalFeeCents,
 } from './settlement-core';
 import { shareOf } from './settlements.service';
 
@@ -30,24 +31,39 @@ const catalog = new Map([
 
 describe('trade fee policy', () => {
   it.each(['wholesale', 'reseller'])(
-    'does not charge a %s sales commission on cash sales',
+    'charges no Hoomri fee for %s cash on delivery through the seller’s own courier',
     (type) => {
       expect(salesFeeBp(type)).toBe(0);
-      expect(
-        orderDue(
-          {
-            id: 'o',
-            totalCents: 1_000_000,
-            advanceCents: 0,
-            paymentMethod: 'cod',
-            platformFeeBp: salesFeeBp(type),
-            resellerShopId: null,
-            resellerMarginCents: 0,
-            duesPaidAt: null,
-          },
-          catalog,
-        ).dueCents,
-      ).toBe(0);
+      const order = {
+        id: 'o',
+        shopId: 'seller',
+        totalCents: 1_000_000,
+        advanceCents: 0,
+        paymentMethod: 'cod',
+        platformFeeBp: salesFeeBp(type),
+        resellerShopId: null,
+        resellerMarginCents: 0,
+        duesPaidAt: null,
+        pay: 'Paid',
+        deliveredAt: new Date('2026-11-16T10:00:00Z'),
+        handedOverAt: new Date('2026-11-15T10:00:00Z'),
+        deliveryMode: 'manual' as const,
+      };
+      expect(orderDue(order, catalog)).toMatchObject({
+        feeCents: 0,
+        marginCents: 0,
+        dueCents: 0,
+      });
+      const bucket = emptyBuckets();
+      const shares = shareOf(order, 'seller', catalog);
+      expect(shares).toHaveLength(1);
+      shares[0].add(bucket);
+      const settlement = classify(bucket, catalog);
+      expect(settlement.totalCents).toBe(order.totalCents);
+      expect(settlement.codCents).toBe(order.totalCents);
+      expect(settlement.online).toEqual([]);
+      expect(totalFeeCents(settlement)).toBe(0);
+      expect(payoutCents(settlement)).toBe(0);
     },
   );
   it('keeps retail at 4.5% without charging processing twice', () => {

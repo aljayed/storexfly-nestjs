@@ -2404,9 +2404,20 @@ export class OrdersService implements OnModuleInit, OnModuleDestroy {
     if (order.courierBookingState) {
       throw new ConflictException('A courier booking is being checked. Please wait before changing this order.');
     }
-    if (next === 'HandedOver' && order.deliveryMode === 'carrybee') {
+    if (order.courierConsignmentId && next !== STATUS_FLOW[order.status]) {
+      throw new ConflictException('A courier is already booked. This order cannot move back to an earlier step.');
+    }
+    // Packing is what books the platform's courier. An order packed before
+    // that rule (or whose booking failed) is booked at handover instead.
+    const booksCourier = (next === 'Packed' || next === 'HandedOver') && !order.courierConsignmentId &&
+      (order.deliveryMode === 'carrybee' || (!order.deliveryMode && await this.courierSettings.courierRequired()));
+    if (booksCourier && next === 'Packed') {
+      if (order.status !== 'Confirmed') throw new BadRequestException('Confirm the order before packing it.');
+      return this.bookCourier(shopId, id, place, 'Packed');
+    }
+    if (booksCourier) {
       if (order.status !== 'Packed') throw new BadRequestException('Pack the order before handing it over to CarryBee.');
-      return this.bookCourier(shopId, id, place);
+      return this.bookCourier(shopId, id, place, 'HandedOver');
     }
     if (next === 'HandedOver') {
       await this.assertHandoverAllowed(order);
@@ -2463,6 +2474,10 @@ export class OrdersService implements OnModuleInit, OnModuleDestroy {
     if (order.status === 'Cancelled') {
       throw new ConflictException('This order was cancelled.');
     }
+    if (order.courierConsignmentId || order.courierBookingState ||
+        (order.deliveryMode === 'carrybee' && !AMOUNT_ADJUSTABLE.includes(order.status))) {
+      throw new ConflictException('Courier payments are confirmed automatically. This order cannot be marked paid manually.');
+    }
     if (order.advancePaidAt && order.status !== 'Delivered') {
       throw new ConflictException(
         'The remaining balance is due on delivery and cannot be confirmed yet.',
@@ -2487,8 +2502,10 @@ export class OrdersService implements OnModuleInit, OnModuleDestroy {
           ? { advancePaidAt: new Date() }
           : { pay: 'Paid' as const },
       )
-      .where(eq(orders.id, order.id))
+      .where(and(eq(orders.id, order.id), eq(orders.pay, 'Due'),
+        eq(orders.status, order.status), isNull(orders.courierConsignmentId), isNull(orders.courierBookingState)))
       .returning();
+    if (!row) throw new ConflictException('This order changed while confirming payment. Refresh and try again.');
     await this.notifications.orderEvent(
       this.db,
       row,
@@ -2551,7 +2568,7 @@ export class OrdersService implements OnModuleInit, OnModuleDestroy {
         'The amount cannot be changed after an advance payment has been received.',
       );
     }
-    if (order.courierConsignmentId) {
+    if (order.courierConsignmentId || order.courierBookingState) {
       throw new ConflictException(
         'A courier is already booked - the amount is locked to the consignment.',
       );
@@ -2909,6 +2926,10 @@ export class OrdersService implements OnModuleInit, OnModuleDestroy {
     },
     approve: boolean,
   ): Promise<OrderRow> {
+    if (approve && (order.pay !== 'Due' || order.advancePaidAt ||
+        order.courierConsignmentId || order.courierBookingState || !AMOUNT_ADJUSTABLE.includes(order.status))) {
+      throw new ConflictException('This order can no longer have its amount changed.');
+    }
     await tx
       .update(orderAmountAdjustments)
       .set({
@@ -3797,27 +3818,27 @@ export class OrdersService implements OnModuleInit, OnModuleDestroy {
    * CarryBee usually derives its numeric city/zone ids from the written
    * address; the booking modal supplies them when it cannot.
    */
-  async bookCourier(shopId: string, id: string, opts?: { cityId?: number; zoneId?: number; areaId?: number }): Promise<OrderResponse> {
+  async bookCourier(shopId: string, id: string, opts?: { cityId?: number; zoneId?: number; areaId?: number }, bookingStatus?: 'Packed' | 'HandedOver'): Promise<OrderResponse> {
     const order = await this.requireOwned(shopId, id);
     if (order.courierConsignmentId) {
       const items = await this.db.query.orderItems.findMany({ where: eq(orderItems.orderId, order.id) });
       return OrderResponse.fromRow(order, items);
     }
     if (order.deliveryMode === 'manual') throw new BadRequestException('This order uses manual delivery. Arrange delivery yourself.');
-    if (order.deliveryMode === 'carrybee' && order.status !== 'Packed') throw new BadRequestException('Pack the order before handing it over to CarryBee.');
+    if (order.deliveryMode === 'carrybee' && order.status !== (bookingStatus === 'Packed' ? 'Confirmed' : 'Packed')) throw new BadRequestException('Confirm and pack the order before handing it over to CarryBee.');
     if (!COURIER_BOOKABLE.includes(order.status)) throw new BadRequestException('Confirm and pack the order before booking a courier.');
     const [claimed] = await this.db.update(orders).set({ courierBookingState: 'creating' }).where(and(
       eq(orders.id, order.id), eq(orders.status, order.status), isNull(orders.courierConsignmentId), isNull(orders.courierBookingState),
     )).returning();
     if (!claimed) throw new ConflictException('A courier booking is already in progress or needs checking. Refresh the order before trying again.');
     try {
-      return await this.performCourierBooking(shopId, id, opts);
+      return await this.performCourierBooking(shopId, id, opts, bookingStatus);
     } catch (error) {
       // A timeout might have created a parcel. Never blindly send a second one.
       await this.db.update(orders).set({ courierBookingState: error instanceof CarrybeeBookingUncertain ? 'uncertain' : null })
         .where(and(eq(orders.id, order.id), isNull(orders.courierConsignmentId)));
       if (order.deliveryMode === 'carrybee' && !(error instanceof BadRequestException) && !(error instanceof ConflictException) && !(error instanceof CarrybeeBookingUncertain)) {
-        throw new ServiceUnavailableException('Failed to create parcel in CarryBee. Your order is still packed. Please check the pickup and delivery details, then try again.');
+        throw new ServiceUnavailableException(`Failed to create parcel in CarryBee. Your order is still ${order.status.toLowerCase()}. Please check the pickup and delivery details, then try again.`);
       }
       throw error;
     }
@@ -3827,8 +3848,12 @@ export class OrdersService implements OnModuleInit, OnModuleDestroy {
     shopId: string,
     id: string,
     opts?: { cityId?: number; zoneId?: number; areaId?: number },
+    bookingStatus?: 'Packed' | 'HandedOver',
   ): Promise<OrderResponse> {
     const order = await this.requireOwned(shopId, id);
+    // Where a successful booking leaves the order. Booking from the delivery
+    // panel of an order with no fixed delivery mode leaves its step alone.
+    const bookedStatus = bookingStatus ?? (order.deliveryMode === 'carrybee' ? 'HandedOver' as const : null);
     if (order.courierConsignmentId) {
       throw new ConflictException(
         'A courier is already booked for this order.',
@@ -3865,7 +3890,7 @@ export class OrdersService implements OnModuleInit, OnModuleDestroy {
       );
     }
     if (order.deliveryMode === 'carrybee' && active.provider !== 'carrybee') {
-      throw new BadRequestException('CarryBee is currently unavailable. Your order remains packed. Please try again later.');
+      throw new BadRequestException(`CarryBee is currently unavailable. Your order remains ${order.status.toLowerCase()}. Please try again later.`);
     }
     const items = await this.db.query.orderItems.findMany({ where: eq(orderItems.orderId, order.id) });
     const shipment = {
@@ -3912,11 +3937,13 @@ export class OrdersService implements OnModuleInit, OnModuleDestroy {
     const [saved] = await this.db
       .update(orders)
       .set({
-        ...(order.deliveryMode === 'carrybee' ? { status: 'HandedOver' as const, handedOverAt: new Date() } : {}),
+        ...(bookedStatus ? { status: bookedStatus,
+          ...(bookedStatus === 'HandedOver' && { handedOverAt: new Date() }) } : {}),
         courierBookingState: null,
         courierProvider: active.provider,
         courierConsignmentId: booked.consignmentId,
         courierTrackingCode: booked.trackingCode,
+        courierCollectableCents: shipment.codAmountCents,
         courierStatus: booked.status,
         courierStatusAt: new Date(),
         courierDeliveryFeeCents: booked.deliveryFeeCents,
@@ -3925,7 +3952,7 @@ export class OrdersService implements OnModuleInit, OnModuleDestroy {
       .where(and(eq(orders.id, order.id), isNull(orders.courierConsignmentId)))
       .returning().catch(() => { throw new CarrybeeBookingUncertain(); });
     const row = saved ?? await this.requireOwned(shopId, id);
-    if (saved && order.deliveryMode === 'carrybee') {
+    if (saved && bookedStatus) {
       try {
         await this.notifications.orderEvent(this.db, row, 'order_status',
           `Order ${row.reference} is awaiting courier pickup`, 'Your order is packed and a CarryBee pickup has been requested.');
@@ -3992,7 +4019,11 @@ export class OrdersService implements OnModuleInit, OnModuleDestroy {
       this.logger.error('Could not record a CarryBee webhook', err as Error);
       return;
     }
-    await this.processCourierEvent(logged);
+    // Acknowledge once the event is durable. Charge reconciliation may need
+    // another CarryBee request; it must not delay the webhook's 202 response.
+    void this.processCourierEvent(logged).catch((err: unknown) => {
+      this.logger.error('Could not process a recorded CarryBee webhook; the sweep will retry it', err as Error);
+    });
   }
 
   /**
@@ -4076,28 +4107,69 @@ export class OrdersService implements OnModuleInit, OnModuleDestroy {
     if (!order && body.merchant_order_id) {
       const candidate = await this.db.query.orders.findFirst({ where: and(
         isNull(orders.courierConsignmentId), isNotNull(orders.courierBookingState),
-        eq(orders.deliveryMode, 'carrybee'),
+        or(eq(orders.deliveryMode, 'carrybee'), isNull(orders.deliveryMode)),
         sql`concat(replace(${orders.reference}, '#', ''), '-', left(${orders.id}::text, 8)) = ${body.merchant_order_id}`,
       ) });
       if (candidate) {
         [order] = await this.db.update(orders).set({
           courierProvider: 'carrybee', courierConsignmentId: consignmentId, courierTrackingCode: consignmentId,
           courierBookingState: null,
-          ...(candidate.status === 'Packed' ? { status: 'HandedOver' as const, handedOverAt: new Date() } : {}),
+          // What the lost booking asked the courier to collect, so the cash
+          // is still recognised as platform-held when it is settled.
+          courierCollectableCents: takaFieldToCents(body.collectable_amount) ??
+            (candidate.pay === 'Due' ? candidate.totalCents - candidate.advanceCents : 0),
+          ...(candidate.status === 'Confirmed' ? { status: 'Packed' as const } : {}),
+          ...(candidate.status === 'Packed' && candidate.deliveryMode === 'carrybee'
+            ? { status: 'HandedOver' as const, handedOverAt: new Date() } : {}),
         }).where(and(eq(orders.id, candidate.id), isNull(orders.courierConsignmentId))).returning();
       }
     }
     if (!order || order.courierProvider !== 'carrybee') return null;
     const at = body.timestamptz ? new Date(body.timestamptz) : new Date();
+    const eventAt = Number.isNaN(at.getTime()) ? new Date() : at;
+    const deliveryFeeCents = takaFieldToCents(body.delivery_fee);
+    const codFeeCents = takaFieldToCents(body.cod_fee);
+    const beforePickup = ['created', 'create_failed', 'pickup_requested',
+      'assigned_for_pickup', 'pickup_failed', 'pickup_cancelled'].includes(rule.status);
+    const needsChargeLookup = !beforePickup && (deliveryFeeCents == null || codFeeCents == null);
     await this.applyCourierEffect(order.id, {
       status: rule.status,
       effect: rule.effect,
-      at: Number.isNaN(at.getTime()) ? new Date() : at,
+      at: eventAt,
       collectedCents: takaFieldToCents(body.collected_amount),
-      deliveryFeeCents: takaFieldToCents(body.delivery_fee),
-      codFeeCents: takaFieldToCents(body.cod_fee),
+      deliveryFeeCents,
+      codFeeCents,
+      deliveryFeePending: deliveryFeeCents != null ? false : needsChargeLookup ? true : undefined,
       reason: [body.reason, body.remarks].filter(Boolean).join(' - ') || null,
     });
+    // CarryBee's created/updated callbacks contain fees. Pickup and transit
+    // callbacks usually do not: query details after pickup, and again on
+    // later events in case weighing changes the original booking quote.
+    if (needsChargeLookup) {
+      const config = await this.courierSettings.carrybeeConfig();
+      const details = config ? await this.carrybee.details(config, consignmentId) : null;
+      if (details && details.consignmentId !== consignmentId) {
+        throw new ServiceUnavailableException('CarryBee returned charges for a different consignment.');
+      }
+      if (details) {
+        await this.applyCourierEffect(order.id, {
+          // A details lookup may lag the webhook's status. Only fill in the
+          // missing fees here; never replace its status, cash receipt or date.
+          status: rule.status,
+          effect: 'none',
+          at: eventAt,
+          deliveryFeeCents: deliveryFeeCents == null ? details.deliveryFeeCents : null,
+          codFeeCents: codFeeCents == null ? details.codFeeCents : null,
+          deliveryFeePending: deliveryFeeCents == null && details.deliveryFeeCents == null,
+        });
+      }
+      if ((deliveryFeeCents == null && details?.deliveryFeeCents == null) ||
+          (codFeeCents == null && details?.codFeeCents == null)) {
+        // The status is already saved. Leave the durable event pending so
+        // the existing retry sweep can reconcile charges after a failure.
+        throw new ServiceUnavailableException('CarryBee charges are not available yet. The webhook will be retried.');
+      }
+    }
     return order.id;
   }
 
@@ -4116,6 +4188,7 @@ export class OrdersService implements OnModuleInit, OnModuleDestroy {
       at: Date;
       collectedCents?: number | null;
       deliveryFeeCents?: number | null;
+      deliveryFeePending?: boolean;
       codFeeCents?: number | null;
       reason?: string | null;
     },
@@ -4133,6 +4206,11 @@ export class OrdersService implements OnModuleInit, OnModuleDestroy {
       }
       const nothingNew =
         order.courierStatus === observed.status &&
+        (observed.deliveryFeeCents == null || observed.deliveryFeeCents === order.courierDeliveryFeeCents) &&
+        (observed.deliveryFeePending == null || observed.deliveryFeePending === !!order.courierDeliveryFeePending) &&
+        (observed.codFeeCents == null || observed.codFeeCents === order.courierCodFeeCents) &&
+        (observed.collectedCents == null || observed.collectedCents === order.courierCollectedCents) &&
+        (observed.reason == null || observed.reason.slice(0, 255) === order.courierFailureReason) &&
         observed.effect !== 'delivered' &&
         observed.effect !== 'returned';
       if (nothingNew) return null;
@@ -4140,6 +4218,7 @@ export class OrdersService implements OnModuleInit, OnModuleDestroy {
       const courierPatch = {
         courierStatus: observed.status,
         courierStatusAt: observed.at,
+        ...(observed.deliveryFeePending != null && { courierDeliveryFeePending: observed.deliveryFeePending }),
         ...(observed.collectedCents != null && {
           courierCollectedCents: observed.collectedCents,
         }),
@@ -4188,7 +4267,9 @@ export class OrdersService implements OnModuleInit, OnModuleDestroy {
       const codCollected =
         nextStatus === 'Delivered' &&
         order.pay === 'Due' &&
-        (await this.isCodOrder(order));
+        // Booking sends every unpaid balance as COD, including orders that
+        // originally requested a direct transfer but were never paid.
+        (!!order.courierConsignmentId || (await this.isCodOrder(order)));
 
       const [row] = await tx
         .update(orders)
@@ -4228,6 +4309,7 @@ export class OrdersService implements OnModuleInit, OnModuleDestroy {
     at: Date;
     collectedCents?: number | null;
     deliveryFeeCents?: number | null;
+    deliveryFeePending?: boolean;
     codFeeCents?: number | null;
     reason?: string | null;
   } | null> {
@@ -4247,6 +4329,7 @@ export class OrdersService implements OnModuleInit, OnModuleDestroy {
         at: details.updatedAt ?? new Date(),
         collectedCents: details.collectedCents,
         deliveryFeeCents: details.deliveryFeeCents,
+        deliveryFeePending: details.deliveryFeeCents == null,
         codFeeCents: details.codFeeCents,
         reason: details.reason,
       };

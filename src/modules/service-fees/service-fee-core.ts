@@ -4,6 +4,7 @@ import {
   SERVICE_FEE_BP,
 } from '../../common/constants/billing';
 import type { PaymentMethodRow } from '../../database/schema';
+import { platformCourierMoney, type CourierSettlementOrder } from '../../common/utils/courier-settlement.util';
 
 /**
  * Pure service-fee math: what one order leaves a seller owing, how payments
@@ -13,7 +14,7 @@ import type { PaymentMethodRow } from '../../database/schema';
  */
 
 /** The part of an order the fee math needs. */
-export interface FeeOrder {
+export interface FeeOrder extends CourierSettlementOrder {
   id: string;
   totalCents: number;
   advanceCents: number;
@@ -24,7 +25,7 @@ export interface FeeOrder {
   duesPaidAt: Date | null;
 }
 
-export type MethodCatalog = Map<string, Pick<PaymentMethodRow, 'gateway'>>;
+export type MethodCatalog = Map<string, Pick<PaymentMethodRow, 'gateway'> & Partial<Pick<PaymentMethodRow, 'kind'>>>;
 
 /** What one order leaves the seller owing the platform. */
 export interface OrderDue {
@@ -76,6 +77,30 @@ export function sellerCollectedCents(
  * any amount its proceeds cannot cover becomes an outstanding balance.
  */
 export function orderDue(order: FeeOrder, catalog: MethodCatalog): OrderDue {
+  const courier = platformCourierMoney(order, catalog);
+  if (courier) {
+    // Courier-collected cash, processing and delivery are settled together,
+    // so COD is never charged twice. What stays owed is any uncovered
+    // shortfall, plus the usual fee and reseller margin on whatever part of
+    // the order the seller collected themself instead of the courier.
+    const heldCents =
+      order.paymentMethod && catalog.has(order.paymentMethod)
+        ? courier.sellerHeldCents
+        : 0;
+    const marginCents = order.resellerShopId
+      ? Math.min(
+          Math.max(0, order.resellerMarginCents - courier.marginCents),
+          heldCents,
+        )
+      : 0;
+    const feeCents =
+      Math.round(((heldCents - marginCents) * order.platformFeeBp) / 10_000) +
+      courier.shortfallCents;
+    const dueCents = feeCents + marginCents;
+    return dueCents > 0
+      ? { collectedCents: heldCents, feeCents, marginCents, dueCents }
+      : NOTHING;
+  }
   const collectedCents = sellerCollectedCents(order, catalog);
   if (collectedCents <= 0) {
     // A very large reseller markup can leave the supplier's own proceeds

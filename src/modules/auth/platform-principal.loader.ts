@@ -21,6 +21,7 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 export async function loadPlatformPrincipal(
   db: DbExecutor,
   payload: PlatformJwtPayload,
+  ownerEmail?: string,
 ): Promise<PlatformPrincipal | null> {
   if (payload?.typ !== 'platform' || !UUID.test(String(payload.sub))) {
     return null;
@@ -32,7 +33,6 @@ export async function loadPlatformPrincipal(
       email: platformStaff.email,
       status: platformStaff.status,
       twoFactorEnabled: platformStaff.twoFactorEnabled,
-      mustChangePassword: platformStaff.mustChangePassword,
       sessionVersion: platformStaff.sessionVersion,
       roleKey: platformStaff.roleKey,
       roleName: platformRoles.name,
@@ -45,8 +45,10 @@ export async function loadPlatformPrincipal(
   if (
     !row ||
     row.status !== 'active' ||
+    (row.roleKey === OWNER_ROLE &&
+      ownerEmail !== undefined &&
+      row.email !== ownerEmail) ||
     !row.twoFactorEnabled ||
-    row.mustChangePassword ||
     row.sessionVersion !== payload.sv
   ) {
     return null;

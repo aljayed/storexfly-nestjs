@@ -9,7 +9,7 @@ Enterprise-grade backend for the Hoomri social-SME multi-shop commerce platform.
 | Framework | NestJS 11 |
 | Database | PostgreSQL 16 (Docker) |
 | ORM | Drizzle ORM + drizzle-kit migrations |
-| Auth | Passport JWT (seller) · Passport JWT (admin, separate secret) · passport-google-oauth20 · otplib TOTP 2FA |
+| Auth | Email one-time codes · revocable JWT sessions · otplib TOTP for console 2FA |
 | Validation | class-validator + class-transformer (global ValidationPipe) |
 | Docs | Swagger / OpenAPI at `/api/docs` |
 | Security | helmet · @nestjs/throttler · CORS · shop-scope tenant isolation |
@@ -36,21 +36,11 @@ pnpm start:dev
 API: `http://localhost:3000/api`
 Swagger: `http://localhost:3000/api/docs`
 
-## Seed credentials
+## Email sign-in
 
-```
-Seller login
-  email:    maya@mango-shop.com
-  password: password123
+Use the seeded account `maya@mango-shop.com` to sign in locally. For direct shop console access, use workspace `mango-shop` and the authenticator secret printed by `pnpm db:seed`. When SMTP is unset in development, the API logs the sign-in email.
 
-Storefront (public)
-  GET /api/shops/mango-shop
-
-Admin console (workspace = mango-shop)
-  email:    maya@mango-shop.com
-  password: admin12345
-  2FA:      see TOTP secret printed by `pnpm db:seed`
-```
+For deployment, apply migration `0123_email_login` and configure `MAIL_HOST`, `MAIL_PORT`, `MAIL_USER`, `MAIL_PASS`, and `MAIL_FROM`. Set `MAIL_SECURE` to match the SMTP transport. The `PLATFORM_ADMIN_EMAIL` inbox must be accessible to the platform owner. Existing accounts use their current email and retain their account ID, orders, and shops. Sessions issued after a verified email code persist in browser site data and can be revoked on sign-out.
 
 ## Project structure
 
@@ -85,7 +75,7 @@ src/
 │   ├── dto/pagination-query.dto.ts
 │   └── utils/                  # money (cents<->dollars), slug (handleize)
 └── modules/
-    ├── auth/                   # Seller + admin auth, Google OAuth, phone OTP, 2FA
+    ├── auth/                   # Account and console email sign-in, contact verification, 2FA
     ├── users/                  # UsersService (platform accounts)
     ├── shops/                  # Storefront CRUD + handle-availability check
     ├── products/               # Catalog + admin items; reviews on product detail
@@ -101,20 +91,19 @@ src/
 
 | Method | Path | Notes |
 |---|---|---|
-| POST | `/auth/register` | Seller email registration |
-| POST | `/auth/login` | Seller email login |
-| POST | `/auth/phone/start` | Send phone OTP |
-| POST | `/auth/phone/verify` | Verify OTP → token |
-| GET | `/auth/google` | Google OAuth redirect |
-| GET | `/auth/google/callback` | OAuth callback → Vue redirect with `?token=` |
+| POST | `/auth/login/start` | Send a sign-in code to an email address |
+| POST | `/auth/login/confirm` | Sign in with a code or finish sign-up with a name and policy agreement |
 | GET | `/auth/verify/status` | Which contact details are verified (Bearer) |
 | POST | `/auth/verify/phone/start` | OTP to a number the account wants to verify (Bearer) |
 | POST | `/auth/verify/phone/confirm` | Confirm the code → phone marked verified |
 | POST | `/auth/verify/email/start` | Emailed OTP for an address the account wants to verify |
 | POST | `/auth/verify/email/confirm` | Confirm the code → email marked verified |
 | GET | `/auth/me` | Hydrate seller principal (Bearer) |
-| POST | `/auth/logout` | Stateless (client discards token) |
-| POST | `/auth/admin/login` | Admin stage 1 → 2FA ticket |
+| POST | `/auth/logout` | Revoke the current browser session |
+| POST | `/auth/admin/login/start` | Send a shop console sign-in code |
+| POST | `/auth/admin/login/confirm` | Verify the code for the requested workspace |
+| POST | `/platform/auth/login/start` | Send a platform console sign-in code |
+| POST | `/platform/auth/login/confirm` | Verify the email code and start the authenticator step |
 | POST | `/auth/admin/2fa` | Admin stage 2 TOTP → admin-scoped JWT |
 
 ### Shops
@@ -190,7 +179,6 @@ Copy `.env.example` → `.env` and fill in:
 
 - `DATABASE_URL` - Postgres connection string
 - `JWT_SECRET` / `ADMIN_JWT_SECRET` / `ADMIN_2FA_TICKET_SECRET` - strong random values
-- `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` - leave blank to disable Google OAuth
 - `CORS_ORIGINS` - comma-separated Vue app origins
 
 ## Retail, reseller, and wholesale commerce
@@ -222,7 +210,11 @@ CarryBee is the only supported courier for booking, pickup stores, location look
 
 Run `node scripts/test-carrybee-migration.cjs` to verify the upgrade against temporary PostgreSQL, including preservation of historical records. It accepts `PG_BIN` and never uses application database credentials.
 
+CarryBee callbacks accept the saved secret in `X-Carrybee-Webhook-Signature` (documented on Webhook Events) or the existing `X-CB-Webhook-Integration-Header`. If both are supplied, both must match. Created/updated events supply `delivery_fee` and `cod_fee`; pickup and later events query order details for missing charges. Fee changes are saved even when the courier status stays the same. Events are acknowledged after durable storage, and failed charge lookups remain pending for the existing retry sweep. Courier charges are stored separately from the buyer's order total and checkout delivery charge. The event examples do not establish when measured-weight pricing becomes final, so later events continue to reconcile charges.
+
 ## Platform payment settings
+
+Apply migration `0122_courier_settlement_charges.sql` before running this version. CarryBee COD collected on Hoomri's account is included in payouts with 4.5% processing; prepaid and courier-COD orders deduct the latest stored courier delivery charge once per parcel. Supplier charges never reduce the reseller's earned margin. B2B seller-arranged COD remains free. Missing courier charges block payout recording. Paid cycles and individual transfer receipts freeze their charge breakdowns; older paid records retain their original amounts and indicate when courier charges were not itemized.
 
 Apply `0119_archive_payment_methods.sql` with this release. Creating a method saves its collection route and availability together. Collection routes cannot change after creation: add a new method for a different collector. Removal archives a method and retains its code for existing orders and settlement accounting; archived codes are never reused. COD remains enabled and cannot be removed. Gateway processing stays fixed at 4.5%; direct collection has no processing deduction.
 

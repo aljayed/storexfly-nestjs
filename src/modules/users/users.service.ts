@@ -1,5 +1,5 @@
 import { Inject, Injectable } from '@nestjs/common';
-import { and, eq, inArray } from 'drizzle-orm';
+import { and, eq, inArray, sql } from 'drizzle-orm';
 import { generatePublicId } from '../../common/utils/public-id.util';
 import { DRIZZLE } from '../../database/database.constants';
 import type { DrizzleDB } from '../../database/drizzle.types';
@@ -18,12 +18,6 @@ function normalizePhone(raw: string | null | undefined): string {
     .replace(/^0+/, '');
 }
 
-export interface GoogleProfileInput {
-  googleId: string;
-  email: string;
-  name: string;
-}
-
 /**
  * Data-access for platform accounts. Owns every read/write to the `users`
  * table so auth, shops, etc. share one consistent surface.
@@ -39,12 +33,6 @@ export class UsersService {
   async findByEmail(email: string): Promise<UserRow | undefined> {
     return this.db.query.users.findFirst({
       where: eq(users.email, email.toLowerCase()),
-    });
-  }
-
-  async findByGoogleId(googleId: string): Promise<UserRow | undefined> {
-    return this.db.query.users.findFirst({
-      where: eq(users.googleId, googleId),
     });
   }
 
@@ -96,17 +84,20 @@ export class UsersService {
     return row;
   }
 
-  /** Replaces the stored password hash (used by the reset-password flow). */
-  async updatePassword(id: string, passwordHash: string): Promise<void> {
-    await this.db.update(users).set({ passwordHash }).where(eq(users.id, id));
+  async confirmLoginEmail(id: string, email: string): Promise<UserRow | undefined> {
+    const [row] = await this.db.update(users)
+      .set({
+        emailVerified: true,
+        legacySessionsRevoked: sql`${users.legacySessionsRevoked} OR NOT ${users.emailVerified}`,
+      })
+      .where(and(eq(users.id, id), eq(users.email, email)))
+      .returning();
+    return row;
   }
 
   async create(data: Omit<NewUserRow, 'publicId'>): Promise<UserRow> {
     const normalized: NewUserRow = {
       ...data,
-      // Stamped here rather than by callers: this is the funnel every
-      // non-checkout account comes through, and an id assigned in one place
-      // cannot be assigned inconsistently in three.
       publicId: generatePublicId(),
       email: data.email ? data.email.toLowerCase() : data.email,
     };
@@ -114,49 +105,6 @@ export class UsersService {
     return row;
   }
 
-  /**
-   * The account a Google sign-in belongs to, if there is one: the one already
-   * linked to this Google id, or one registered with the same email (which the
-   * upsert below then links). Null means signing in would create an account.
-   */
-  async findGoogleAccount(
-    profile: GoogleProfileInput,
-  ): Promise<UserRow | null> {
-    return (
-      (await this.findByGoogleId(profile.googleId)) ??
-      (await this.findByEmail(profile.email)) ??
-      null
-    );
-  }
-
-  /**
-   * Find-or-create for the Google sign-in flow. Links a Google id to an
-   * existing email account when one already exists.
-   */
-  async upsertGoogleUser(profile: GoogleProfileInput): Promise<UserRow> {
-    const existingByGoogle = await this.findByGoogleId(profile.googleId);
-    if (existingByGoogle) {
-      return existingByGoogle;
-    }
-
-    const existingByEmail = await this.findByEmail(profile.email);
-    if (existingByEmail) {
-      const [row] = await this.db
-        .update(users)
-        .set({ googleId: profile.googleId, via: 'google', emailVerified: true })
-        .where(eq(users.id, existingByEmail.id))
-        .returning();
-      return row;
-    }
-
-    return this.create({
-      name: profile.name,
-      email: profile.email,
-      googleId: profile.googleId,
-      via: 'google',
-      emailVerified: true,
-    });
-  }
 }
 
 /**

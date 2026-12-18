@@ -6,8 +6,7 @@ import type { PlatformGrants } from '../auth/platform-access';
  * How much of the platform a session may act on. One `users` row backs both
  * shopping and selling, but the two front doors do not prove the same things:
  *
- *  - `storefront` - minted for an account that has proved nothing (created by
- *    the "create my account" tick at checkout, no OTP anywhere). Good enough to
+ *  - `storefront` - legacy sessions with unverified contact details. Good enough to
  *    shop, review, chat and manage its own orders; refused on everything that
  *    runs a business.
  *  - `account` - minted once the account has a verified email or phone (or
@@ -27,6 +26,7 @@ export type SessionScope = 'storefront' | 'account';
  */
 export interface SellerPrincipal {
   kind: 'seller';
+  sessionId?: string;
   id: string;
   email?: string;
   name: string;
@@ -43,6 +43,7 @@ export type AccountPrincipal = SellerPrincipal;
  */
 export interface AdminPrincipal {
   kind: 'admin';
+  sessionId?: string;
   id: string;
   email: string;
   name: string;
@@ -57,6 +58,7 @@ export interface AdminPrincipal {
  */
 export interface PlatformPrincipal {
   kind: 'platform';
+  sessionId?: string;
   id: string;
   email: string;
   name: string;

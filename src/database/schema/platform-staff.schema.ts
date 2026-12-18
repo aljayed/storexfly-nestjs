@@ -34,9 +34,8 @@ export const platformRoles = pgTable('platform_roles', {
 
 /**
  * One person who works in the platform console. Each has their own login and
- * a required authenticator-app code. The platform owner's row is created on
- * their first sign-in with the PLATFORM_ADMIN_* credentials; its password
- * stays in the environment (`passwordHash` null) so it can never be lost.
+ * a required authenticator-app code. The platform owner is provisioned after
+ * confirming the mailbox configured in PLATFORM_ADMIN_EMAIL.
  */
 export const platformStaff = pgTable(
   'platform_staff',
@@ -52,7 +51,7 @@ export const platformStaff = pgTable(
       .$type<'active' | 'suspended'>()
       .notNull()
       .default('active'),
-    // The initial password was set by someone else; replace it at next sign-in.
+    // Retained for compatibility with releases that used assigned passwords.
     mustChangePassword: boolean('must_change_password').notNull().default(true),
     twoFactorEnabled: boolean('two_factor_enabled').notNull().default(false),
     twoFactorSecret: text('two_factor_secret'),

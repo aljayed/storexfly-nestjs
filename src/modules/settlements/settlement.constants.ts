@@ -23,8 +23,9 @@ import { SERVICE_FEE_BP } from '../../common/constants/billing';
  * that month: the amount is held and joins the next payout, until together
  * they reach the minimum.
  *
- * COD money never flows through the platform - the seller collects it in cash
- * - so it carries no payout. Retail COD service fees are owed by the seller; trade COD has no sales fee.
+ * Seller-collected COD carries no payout. Retail seller-collected cash leaves
+ * a service-fee balance; trade own-courier COD is free. COD collected on the
+ * platform's CarryBee account is paid out after 4.5% and actual delivery costs.
  *
  * Fee rates are stored in basis points so fee math stays in integers. The
  * live rates are platform-configurable per payment method (see
@@ -36,6 +37,11 @@ import { SERVICE_FEE_BP } from '../../common/constants/billing';
  */
 export const MBANK_FEE_BP = SERVICE_FEE_BP;
 export const CARD_FEE_BP = SERVICE_FEE_BP;
+
+/** Cash collected on Hoomri's CarryBee account is paid out like online receipts. */
+export const CARRYBEE_COD = {
+  code: 'carrybee-cod', title: 'CarryBee cash on delivery', feeBp: SERVICE_FEE_BP,
+} as const;
 
 /**
  * A reseller's margin on an order the supplier collected in cash. It is not

@@ -1,7 +1,7 @@
 import { Inject, Injectable } from '@nestjs/common';
 import { eq } from 'drizzle-orm';
 import { DRIZZLE } from '../../database/database.constants';
-import type { DrizzleDB } from '../../database/drizzle.types';
+import type { DbExecutor, DrizzleDB } from '../../database/drizzle.types';
 import {
   adminUsers,
   type AdminUserRow,
@@ -19,27 +19,35 @@ export class AdminUsersService {
     });
   }
 
-  async findByEmail(email: string): Promise<AdminUserRow | undefined> {
-    return this.db.query.adminUsers.findFirst({
+  async findByEmail(
+    email: string,
+    db: DbExecutor = this.db,
+  ): Promise<AdminUserRow | undefined> {
+    return db.query.adminUsers.findFirst({
       where: eq(adminUsers.email, email.toLowerCase()),
     });
   }
 
-  async create(data: NewAdminUserRow): Promise<AdminUserRow> {
-    const [row] = await this.db
+  async createIfAbsent(
+    data: NewAdminUserRow,
+    db: DbExecutor = this.db,
+  ): Promise<AdminUserRow | undefined> {
+    const [row] = await db
       .insert(adminUsers)
       .values({ ...data, email: data.email.toLowerCase() })
+      .onConflictDoNothing({ target: adminUsers.email })
       .returning();
     return row;
   }
 
-  /** Replaces a staff member's console password. Owners never reach this -
-   *  they authenticate against their Hoomri account row instead. */
-  async updatePassword(id: string, passwordHash: string): Promise<void> {
-    await this.db
-      .update(adminUsers)
-      .set({ passwordHash })
-      .where(eq(adminUsers.id, id));
+  async ensureOwner(
+    data: Pick<NewAdminUserRow, 'name' | 'email' | 'shopId'>,
+  ): Promise<AdminUserRow> {
+    const email = data.email.trim().toLowerCase();
+    const existing = await this.findByEmail(email);
+    if (existing) return existing;
+    const row = await this.createIfAbsent({ ...data, email, role: 'owner' });
+    return row ?? (await this.findByEmail(email))!;
   }
 
   async markLogin(id: string): Promise<void> {

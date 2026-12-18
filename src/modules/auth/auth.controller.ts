@@ -2,48 +2,39 @@ import {
   Body,
   Controller,
   Get,
+  Header,
   HttpCode,
   HttpStatus,
   Post,
   Req,
-  Res,
-  UseFilters,
-  UseGuards,
 } from '@nestjs/common';
-import { ConfigService } from '@nestjs/config';
 import {
   ApiBearerAuth,
   ApiOkResponse,
   ApiOperation,
   ApiTags,
 } from '@nestjs/swagger';
+import type { Request } from 'express';
 import { Throttle } from '@nestjs/throttler';
-import type { Response } from 'express';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import { Public } from '../../common/decorators/public.decorator';
 import { StorefrontSession } from '../../common/decorators/storefront-session.decorator';
-import type {
-  RequestWithPrincipal,
-  SellerPrincipal,
-} from '../../common/types/principal';
-import type { UserRow } from '../../database/schema';
+import type { SellerPrincipal } from '../../common/types/principal';
 import { UserResponse } from '../users/dto/user.response';
 import { AuthService } from './auth.service';
-import { LoginDto } from './dto/login.dto';
-import { ForgotPasswordDto, ResetPasswordDto } from './dto/password-reset.dto';
-import { RegisterDto } from './dto/register.dto';
-import { CompleteGoogleSignupDto } from './dto/complete-google-signup.dto';
-import type { PendingGoogleSignup } from './strategies/google.strategy';
-import { SetPasswordDto } from './dto/set-password.dto';
+import { AccountCodeDto, EmailLoginDto } from './dto/email-login.dto';
 import {
   VerifyEmailConfirmDto,
   VerifyEmailStartDto,
   VerifyPhoneConfirmDto,
   VerifyPhoneStartDto,
 } from './dto/verify-contact.dto';
-import { GoogleOAuthFailureFilter } from './filters/google-oauth-failure.filter';
-import { GoogleOAuthGuard } from './guards/google-oauth.guard';
-import { PasswordResetService } from './password-reset.service';
+import {
+  CreateSessionTransferDto,
+  RedeemSessionTransferDto,
+} from './dto/session-transfer.dto';
+import { SessionTransferService } from './session-transfer.service';
+import { LoginSessionService } from './login-session.service';
 
 // Every route here is the account acting on itself - signing in, proving a
 // contact detail, reading or ending its own session - so a storefront-scoped
@@ -55,101 +46,47 @@ import { PasswordResetService } from './password-reset.service';
 export class AuthController {
   constructor(
     private readonly auth: AuthService,
-    private readonly config: ConfigService,
-    private readonly passwordReset: PasswordResetService,
+    private readonly sessions: LoginSessionService,
+    private readonly transfers: SessionTransferService,
   ) {}
 
   @Public()
   @Throttle({ default: { limit: 5, ttl: 60_000 } })
-  @Post('register')
+  @Post('login/start')
   @HttpCode(HttpStatus.OK)
-  @ApiOperation({ summary: 'Create a seller account (email) and sign it in' })
-  register(@Body() dto: RegisterDto) {
-    return this.auth.register(dto);
+  @ApiOperation({ summary: 'Send a one-time email sign-in code' })
+  start(@Body() dto: EmailLoginDto) {
+    return this.auth.startLogin(dto.email);
   }
 
   @Public()
   @Throttle({ default: { limit: 10, ttl: 60_000 } })
-  @Post('login')
-  @HttpCode(HttpStatus.OK)
-  @ApiOperation({ summary: 'Sign in a seller account (email)' })
-  login(@Body() dto: LoginDto) {
-    return this.auth.login(dto);
-  }
-
-  @Public()
-  @Throttle({ default: { limit: 5, ttl: 60_000 } })
-  @Post('forgot-password')
-  @HttpCode(HttpStatus.OK)
-  @ApiOperation({ summary: 'Email a password-reset link (email accounts)' })
-  async forgotPassword(@Body() dto: ForgotPasswordDto) {
-    await this.passwordReset.request(dto.email);
-    // Always 200 with the same shape - never reveal whether the email exists.
-    return { ok: true };
-  }
-
-  @Public()
-  @Throttle({ default: { limit: 10, ttl: 60_000 } })
-  @Post('reset-password')
-  @HttpCode(HttpStatus.OK)
-  @ApiOperation({ summary: 'Set a new password using a reset token' })
-  async resetPassword(@Body() dto: ResetPasswordDto) {
-    await this.passwordReset.reset(dto.token, dto.password);
-    return { ok: true };
-  }
-
-  @Public()
-  @Get('google')
-  @UseGuards(GoogleOAuthGuard)
-  @UseFilters(GoogleOAuthFailureFilter)
-  @ApiOperation({ summary: 'Begin Google OAuth (302 → Google)' })
-  googleAuth(): void {}
-
-  @Public()
-  @Get('google/callback')
-  @UseGuards(GoogleOAuthGuard)
-  @UseFilters(GoogleOAuthFailureFilter)
-  @ApiOperation({
-    summary:
-      'Google OAuth callback → redirect to Vue with a token, or a sign-up ticket for someone new',
-  })
-  async googleCallback(
-    @Req() req: RequestWithPrincipal,
-    @Res() res: Response,
-  ): Promise<void> {
-    // Passport places what the strategy decided on req.user for this route:
-    // the account to sign in, or someone new who has not agreed to anything
-    // yet and so has no account.
-    const outcome = req.user as unknown as UserRow | PendingGoogleSignup;
-    const redirect = this.config.getOrThrow<string>('google.successRedirect');
-    const url = new URL(redirect);
-    if ('googleSignup' in outcome) {
-      url.searchParams.set(
-        'signup',
-        await this.auth.startGoogleSignup(outcome.googleSignup),
-      );
-    } else {
-      const { token } = await this.auth.issueForUser(outcome);
-      url.searchParams.set('token', token);
-    }
-    res.redirect(url.toString());
-  }
-
-  @Public()
-  @Throttle({ default: { limit: 10, ttl: 60_000 } })
-  @Post('google/complete')
+  @Header('Cache-Control', 'no-store')
+  @Post('login/confirm')
   @HttpCode(HttpStatus.OK)
   @ApiOperation({
-    summary:
-      'Create the account for a new Google sign-in, once the person agrees to the policies',
-    description:
-      'Takes the `signup` ticket the Google callback redirected with. Creates the account ' +
-      'and signs it in; refuses (409 `GOOGLE_ACCOUNT_EXISTS`) if one already exists, and ' +
-      '(400 `GOOGLE_SIGNUP_EXPIRED`) once the 15-minute ticket has lapsed. Cancelling sends ' +
-      'nothing - no account is ever created without this call.',
+    summary: 'Verify an email code and sign in or create an account',
   })
-  completeGoogleSignup(@Body() dto: CompleteGoogleSignupDto) {
-    return this.auth.completeGoogleSignup(dto.ticket);
+  confirm(@Body() dto: AccountCodeDto, @Req() request: Request) {
+    return this.auth.confirmLogin(dto, request.ip);
+  }
+
+  @Public()
+  @Throttle({ default: { limit: 10, ttl: 60_000 } })
+  @Header('Cache-Control', 'no-store')
+  @Post('session/transfer')
+  @HttpCode(HttpStatus.OK)
+  transfer(@Body() dto: CreateSessionTransferDto) {
+    return this.transfers.create(dto.sellerToken, dto.adminToken);
+  }
+
+  @Public()
+  @Throttle({ default: { limit: 10, ttl: 60_000 } })
+  @Header('Cache-Control', 'no-store')
+  @Post('session/transfer/redeem')
+  @HttpCode(HttpStatus.OK)
+  redeemTransfer(@Body() dto: RedeemSessionTransferDto) {
+    return this.transfers.redeem(dto.code);
   }
 
   // ── Contact verification (required before creating a shop) ──
@@ -230,11 +167,12 @@ export class AuthController {
    */
   @ApiBearerAuth()
   @Throttle({ default: { limit: 10, ttl: 60_000 } })
+  @Header('Cache-Control', 'no-store')
   @Post('session/refresh')
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Re-issue the account token at its current scope' })
   refreshSession(@CurrentUser() user: SellerPrincipal) {
-    return this.auth.refreshSession(user.id);
+    return this.auth.refreshSession(user.id, user.sessionId);
   }
 
   @ApiBearerAuth()
@@ -245,29 +183,11 @@ export class AuthController {
     return this.auth.me(user.id);
   }
 
-  /**
-   * Add a password to an account that signs in with Google, or replace an
-   * existing one. Rate-limited like the other credential routes so the
-   * current-password check can't be ground down from a stolen session.
-   */
-  @ApiBearerAuth()
-  @Throttle({ default: { limit: 5, ttl: 60_000 } })
-  @Post('password')
-  @HttpCode(HttpStatus.OK)
-  @ApiOperation({ summary: 'Set or change the signed-in account password' })
-  @ApiOkResponse({ type: UserResponse })
-  setPassword(
-    @CurrentUser() user: SellerPrincipal,
-    @Body() dto: SetPasswordDto,
-  ) {
-    return this.auth.setPassword(user.id, dto);
-  }
-
   @ApiBearerAuth()
   @Post('logout')
   @HttpCode(HttpStatus.OK)
-  @ApiOperation({ summary: 'Logout (stateless - client discards token)' })
-  logout() {
-    return { ok: true };
+  @ApiOperation({ summary: 'End the current browser session' })
+  logout(@CurrentUser() user: SellerPrincipal) {
+    return this.sessions.revoke(user.sessionId);
   }
 }

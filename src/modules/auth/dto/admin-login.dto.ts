@@ -1,16 +1,16 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import {
-  IsEmail,
   IsOptional,
   IsString,
   IsUUID,
-  Length,
+  Matches,
   MaxLength,
   MinLength,
 } from 'class-validator';
+import { EmailLoginDto } from './email-login.dto';
 
 /** Stage 1 of admin login - workspace + credentials. */
-export class AdminLoginDto {
+export class AdminLoginDto extends EmailLoginDto {
   @ApiProperty({
     example: 'mango-shop',
     description: 'Shop handle (workspace) - hoomri.com/admin/<workspace>',
@@ -19,17 +19,12 @@ export class AdminLoginDto {
   @MinLength(1)
   @MaxLength(80)
   workspace!: string;
+}
 
-  @ApiProperty({ example: 'maya@mango-shop.com' })
-  @IsEmail({}, { message: 'Enter a valid email address' })
-  @MaxLength(254)
-  email!: string;
-
-  @ApiProperty({ example: 'sup3rsecret' })
+export class AdminEmailCodeDto extends AdminLoginDto {
   @IsString()
-  @MinLength(1)
-  @MaxLength(128)
-  password!: string;
+  @Matches(/^\d{6}$/, { message: 'Enter the six-digit code from your email' })
+  code!: string;
 }
 
 /** Seller→admin elevation / shop switch - optionally pick which owned shop. */
@@ -47,10 +42,11 @@ export class AdminTwoFactorDto {
   @ApiProperty({ description: 'Ticket returned by /auth/admin/login' })
   @IsString()
   @MinLength(1)
+  @MaxLength(2000)
   ticket!: string;
 
   @ApiProperty({ example: '123456', description: '6-digit TOTP code' })
   @IsString()
-  @Length(6, 6, { message: 'Code must be 6 digits' })
+  @Matches(/^\d{6}$/, { message: 'Code must be 6 digits' })
   code!: string;
 }

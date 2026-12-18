@@ -10,6 +10,7 @@ import {
 import type {
   SettlementMethodSnapshot,
   SettlementProof,
+  SettlementCourierCharge,
 } from './settlements.schema';
 import type { PayoutBank } from './shops.schema';
 import { users } from './users.schema';
@@ -42,6 +43,8 @@ export const deletedShopSettlements = pgTable(
     ordersCount: integer('orders_count').notNull(),
     totalCents: integer('total_cents').notNull(),
     feeCents: integer('fee_cents').notNull(),
+    courierDeliveryFeeCents: integer('courier_delivery_fee_cents').notNull().default(0),
+    courierCharges: jsonb('courier_charges').$type<SettlementCourierCharge[]>(),
     payoutCents: integer('payout_cents').notNull(),
     // Per-method snapshot of the online volume, same shape as settlements.
     breakdown: jsonb('breakdown').$type<SettlementMethodSnapshot[]>(),

@@ -2,6 +2,7 @@ import {
   Body,
   Controller,
   Get,
+  Header,
   HttpCode,
   HttpStatus,
   Post,
@@ -19,28 +20,42 @@ import type {
 } from '../../common/types/principal';
 import { AdminAuthService } from './admin-auth.service';
 import {
+  AdminEmailCodeDto,
   AdminLoginDto,
   AdminSessionDto,
   AdminTwoFactorDto,
 } from './dto/admin-login.dto';
-import { SetPasswordDto } from './dto/set-password.dto';
+import { LoginSessionService } from './login-session.service';
 
 @ApiTags('admin-auth')
 @Controller('auth/admin')
 export class AdminAuthController {
-  constructor(private readonly adminAuth: AdminAuthService) {}
+  constructor(
+    private readonly adminAuth: AdminAuthService,
+    private readonly sessions: LoginSessionService,
+  ) {}
+
+  @Public()
+  @Throttle({ default: { limit: 5, ttl: 60_000 } })
+  @Post('login/start')
+  @HttpCode(HttpStatus.OK)
+  start(@Body() dto: AdminLoginDto) {
+    return this.adminAuth.startLogin(dto);
+  }
 
   @Public()
   @Throttle({ default: { limit: 10, ttl: 60_000 } })
-  @Post('login')
+  @Header('Cache-Control', 'no-store')
+  @Post('login/confirm')
   @HttpCode(HttpStatus.OK)
-  @ApiOperation({ summary: 'Admin login stage 1 - credentials → 2FA ticket' })
-  login(@Body() dto: AdminLoginDto) {
+  @ApiOperation({ summary: 'Verify a shop email sign-in code' })
+  login(@Body() dto: AdminEmailCodeDto) {
     return this.adminAuth.login(dto);
   }
 
   @Public()
   @Throttle({ default: { limit: 10, ttl: 60_000 } })
+  @Header('Cache-Control', 'no-store')
   @Post('2fa')
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Admin login stage 2 - verify TOTP → console JWT' })
@@ -61,33 +76,13 @@ export class AdminAuthController {
     return { ...admin, permissions: permissionsForRole(admin.role) };
   }
 
-  /**
-   * The console's own password controls. A staffer who signed in here directly
-   * has no account token, and an owner's password lives on their Hoomri
-   * account, so both are resolved from the console session instead of asking
-   * the profile page to know the difference.
-   */
   @Public()
   @ApiBearerAuth()
   @UseGuards(AdminJwtAuthGuard)
-  @Get('password')
-  @ApiOperation({ summary: 'Whether this console sign-in has a password yet' })
-  passwordState(@CurrentUser() admin: AdminPrincipal) {
-    return this.adminAuth.passwordState(admin);
-  }
-
-  @Public()
-  @ApiBearerAuth()
-  @UseGuards(AdminJwtAuthGuard)
-  @Throttle({ default: { limit: 5, ttl: 60_000 } })
-  @Post('password')
+  @Post('logout')
   @HttpCode(HttpStatus.OK)
-  @ApiOperation({ summary: 'Set or change the console sign-in password' })
-  setPassword(
-    @CurrentUser() admin: AdminPrincipal,
-    @Body() dto: SetPasswordDto,
-  ) {
-    return this.adminAuth.setPassword(admin, dto);
+  logout(@CurrentUser() admin: AdminPrincipal) {
+    return this.sessions.revoke(admin.sessionId);
   }
 
   /**
@@ -96,6 +91,7 @@ export class AdminAuthController {
    * to open (defaults to the most recent).
    */
   @ApiBearerAuth()
+  @Header('Cache-Control', 'no-store')
   @Post('session')
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Auto-elevate / switch shop → admin JWT (no 2FA)' })
@@ -108,6 +104,7 @@ export class AdminAuthController {
       seller.email ?? '',
       seller.name,
       body?.shopId,
+      seller.sessionId,
     );
   }
 }

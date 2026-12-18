@@ -1,4 +1,4 @@
-import { Logger } from '@nestjs/common';
+import { Inject, Logger, UnauthorizedException } from '@nestjs/common';
 import {
   MessageBody,
   ConnectedSocket,
@@ -10,7 +10,6 @@ import {
   WebSocketServer,
 } from '@nestjs/websockets';
 import { and, eq, inArray } from 'drizzle-orm';
-import { Inject } from '@nestjs/common';
 import type { Server, Socket } from 'socket.io';
 import { chatParticipants } from '../../database/schema';
 import { DRIZZLE } from '../../database/database.constants';
@@ -30,6 +29,7 @@ interface ChatSocket extends Socket {
     /** Every party room this socket joined, so disconnect can leave them. */
     rooms?: string[];
     eventWindow?: { start: number; count: number };
+    sessionCheck?: ReturnType<typeof setInterval>;
   };
 }
 
@@ -92,7 +92,16 @@ export class ChatGateway
       const token = (client.handshake.auth as { token?: string })?.token;
       const actor = await this.tokens.verify(token);
       client.data.actor = actor;
-
+      const checkSession = async () => {
+        try {
+          await this.tokens.verify(token);
+        } catch (error) {
+          if (error instanceof UnauthorizedException) client.disconnect(true);
+        }
+      };
+      // Authenticated broadcasts also need a bound on how long a revoked
+      // connection can keep its room membership.
+      client.data.sessionCheck = setInterval(() => void checkSession(), 30_000);
       // Join a room per party this viewer speaks as - an owner listens as
       // their shop *and* as themselves, from one socket.
       const parties = await this.conversations.partySetFor(actor);
@@ -118,6 +127,7 @@ export class ChatGateway
   }
 
   async handleDisconnect(client: ChatSocket): Promise<void> {
+    clearInterval(client.data.sessionCheck);
     const actor = client.data.actor;
     if (!actor) return;
     const parties = await this.conversations.partySetFor(actor);
@@ -134,9 +144,10 @@ export class ChatGateway
     @ConnectedSocket() client: ChatSocket,
     @MessageBody() body: { conversationId?: string; isTyping?: boolean },
   ): Promise<void> {
-    const actor = client.data.actor;
-    if (!actor || !body?.conversationId || !withinBudget(client)) return;
-    if (typeof body.conversationId !== 'string') return;
+    if (typeof body?.conversationId !== 'string' || !withinBudget(client))
+      return;
+    const actor = await this.sessionActor(client);
+    if (!actor) return;
     const convo = await this.db.query.chatConversations.findFirst({
       where: eq(chatConversations.id, body.conversationId),
     });
@@ -176,21 +187,33 @@ export class ChatGateway
     @ConnectedSocket() client: ChatSocket,
     @MessageBody() body: { conversationId?: string; upToMessageId?: string },
   ): Promise<void> {
-    const actor = client.data.actor;
-    if (!actor || !body?.conversationId || !body?.upToMessageId) return;
     if (
-      typeof body.conversationId !== 'string' ||
+      typeof body?.conversationId !== 'string' ||
       typeof body.upToMessageId !== 'string' ||
       !withinBudget(client)
     ) {
       return;
     }
+    const actor = await this.sessionActor(client);
+    if (!actor) return;
     try {
       await this.messages.markRead(actor, body.conversationId, {
         upToMessageId: body.upToMessageId,
       });
     } catch (err) {
       this.logger.debug(`read event rejected: ${String(err)}`);
+    }
+  }
+
+  private async sessionActor(client: ChatSocket) {
+    try {
+      const actor = await this.tokens.verify(
+        client.handshake.auth.token as string | undefined,
+      );
+      return actor;
+    } catch (error) {
+      if (error instanceof UnauthorizedException) client.disconnect(true);
+      return null;
     }
   }
 

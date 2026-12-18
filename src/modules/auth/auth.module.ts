@@ -13,11 +13,12 @@ import { AuthController } from './auth.controller';
 import { AuthService } from './auth.service';
 import { EmailOtpService } from './email-otp.service';
 import { OtpService } from './otp.service';
-import { PasswordResetService } from './password-reset.service';
+import { LoginCodeService } from './login-code.service';
+import { LoginSessionService } from './login-session.service';
+import { SessionTransferService } from './session-transfer.service';
 import { SessionScopeService } from './session-scope.service';
 import { TokenService } from './token.service';
 import { AdminJwtStrategy } from './strategies/admin-jwt.strategy';
-import { GoogleStrategy } from './strategies/google.strategy';
 import { JwtStrategy } from './strategies/jwt.strategy';
 import { PlatformJwtStrategy } from './strategies/platform-jwt.strategy';
 
@@ -40,14 +41,20 @@ import { PlatformJwtStrategy } from './strategies/platform-jwt.strategy';
     TokenService,
     OtpService,
     EmailOtpService,
-    PasswordResetService,
+    LoginCodeService,
+    LoginSessionService,
     SessionScopeService,
+    SessionTransferService,
     JwtStrategy,
     AdminJwtStrategy,
     PlatformJwtStrategy,
-    GoogleStrategy,
   ],
   exports: [
+    LoginCodeService,
+    LoginSessionService,
+    JwtStrategy,
+    AdminJwtStrategy,
+    PlatformJwtStrategy,
     AdminUsersService,
     TokenService,
     EmailOtpService,

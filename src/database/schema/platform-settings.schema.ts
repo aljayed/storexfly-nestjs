@@ -106,7 +106,8 @@ export const platformSettings = pgTable('platform_settings', {
   carrybeeClientId: text('carrybee_client_id'),
   carrybeeClientSecret: text('carrybee_client_secret'),
   carrybeeClientContext: text('carrybee_client_context'),
-  // Secret CarryBee sends in X-CB-Webhook-Integration-Header and expects
+  // Secret CarryBee sends in X-Carrybee-Webhook-Signature (or the existing
+  // X-CB-Webhook-Integration-Header) and expects
   // echoed back, taken from its Webhook Integration screen.
   carrybeeWebhookSecret: text('carrybee_webhook_secret'),
   // CarryBee's *registration* POST does not carry the header, whatever their

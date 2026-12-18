@@ -9,11 +9,8 @@ import type { SessionScope } from '../../common/types/principal';
  * Decides how much a freshly-minted account session may do.
  *
  * Buyer and seller share one `users` row, so the boundary is drawn at proof of
- * identity rather than at the table: an account that has verified neither its
- * email nor its phone can only ever have arrived through the "create my
- * account" tick at checkout, and gets a `storefront` session. Verifying either
- * contact detail - or already owning a shop, which covers accounts that predate
- * scopes - earns the full `account` session.
+ * identity. Legacy accounts with unverified contact details may have a
+ * storefront session. A verified contact or shop ownership earns full scope.
  *
  * The scope is recomputed on every mint, so proving a contact detail and
  * refreshing the session (POST /auth/session/refresh) is all an upgrade takes.

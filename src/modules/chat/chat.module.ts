@@ -1,5 +1,6 @@
 import { Module } from '@nestjs/common';
 import { JwtModule } from '@nestjs/jwt';
+import { AuthModule } from '../auth/auth.module';
 import { ChatGateway } from './chat.gateway';
 import { BotReplyService } from './bot-reply.service';
 import { ChatAuthGuard } from './chat-auth.guard';
@@ -14,13 +15,10 @@ import { QuickRepliesService } from './quick-replies.service';
 
 /**
  * Hoomri Chat - standalone customer ↔ seller messaging
- * (design_handoff_hoomri_chat). Self-contained on purpose: it depends only on
- * the global DatabaseModule and the platform's JWT secrets (via
- * ChatTokenService, its single auth seam), never on the other feature
- * modules, so it can be lifted into another NestJS host with minimal edits.
+ * (design_handoff_hoomri_chat). ChatTokenService validates Hoomri sessions.
  */
 @Module({
-  imports: [JwtModule.register({})],
+  imports: [JwtModule.register({}), AuthModule],
   controllers: [ConversationsController, QuickRepliesController],
   providers: [
     ChatTokenService,

@@ -83,6 +83,9 @@ export const users = pgTable(
      * claimed one, which is always free to.
      */
     handleChangedAt: timestamp('handle_changed_at', { withTimezone: true }),
+    legacySessionsRevoked: boolean('legacy_sessions_revoked')
+      .notNull()
+      .default(false),
     emailVerified: boolean('email_verified').notNull().default(false),
     // True once the account proves the phone number by OTP
     // (/auth/verify/phone/*). Required, together with `emailVerified`, before
